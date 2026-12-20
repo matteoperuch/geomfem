@@ -1,21 +1,30 @@
+# Configurazione del pacchetto (PEP 621). Installazione per lo sviluppo:
+#     pip install -e .[dev]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "femsimp"
+# Tenere allineata a femsimp/__init__.py (__version__) e ai documenti.
 version = "0.2.0"
 description = "Semplificazione di geometrie CAD per l'analisi FEM, basata su Open CASCADE"
 requires-python = ">=3.10"
 dependencies = [
+    # Binding Python di OCCT. Vincolato a <8: OCCT 8 rinomina i metodi
+    # statici e toglie i tipi TopTools_* usati dal codice.
     "cadquery-ocp>=7.8,<8",
+    # Mesher; su Linux richiede le librerie di sistema libglu1-mesa & co.
     "gmsh>=4.11",
 ]
 
 [project.optional-dependencies]
+# Strumenti solo per lo sviluppo.
 dev = ["pytest>=8"]
 
 [project.scripts]
+# Crea il comando `femsimp` che chiama femsimp.cli.main.
 femsimp = "femsimp.cli:main"
 
 [tool.setuptools]

@@ -1,9 +1,14 @@
+# File generati da Python e dagli strumenti di sviluppo
 __pycache__/
 *.pyc
 *.egg-info/
 .venv/
 .pytest_cache/
+
+# Risultati delle esecuzioni (geometrie semplificate, report)
 out/
+
+# Mesh esportate: si rigenerano con --mesh-out e possono pesare molto
 *.msh
 *.inp
 *.bdf

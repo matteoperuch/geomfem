@@ -1,2 +1,22 @@
-"""FEM Simplifier: semplificazione di geometrie CAD per l'analisi FEM, basata su OCCT."""
+"""FEM Simplifier: semplificazione di geometrie CAD per l'analisi FEM, basata su OCCT.
+
+Il pacchetto è organizzato come una pipeline di moduli indipendenti:
+
+    cadio      lettura e scrittura dei file (STEP, BREP)
+    topo       adiacenza tra facce e statistiche geometriche
+    heal       riparazione della geometria importata
+    recognize  riconoscimento automatico delle feature (fori, raccordi)
+    defeature  rimozione delle feature e unione delle facce
+    assembly   contatti tra corpi e imprint per gli assiemi
+    mesh       mesh tetraedrica di confronto con Gmsh
+    pipeline   orchestrazione dei passi e costruzione del report
+    cli        interfaccia a riga di comando (comando `femsimp`)
+
+Uso tipico da Python:
+
+    from femsimp.pipeline import Config, run
+    report = run(Config(input="pezzo.step", output="pezzo_s.step", max_hole_diameter=8))
+"""
+
+# Versione del pacchetto: tenerla allineata a `pyproject.toml` e ai documenti.
 __version__ = "0.2.0"
