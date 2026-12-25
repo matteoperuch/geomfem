@@ -172,9 +172,20 @@ def search_fillets(doc, max_radius: float, only=None, tol: float = 1e-3) -> list
             for h in _features(b, tol)[1] if h.size <= max_radius + 1e-9 for i in h.faces]
 
 
-def search_small_faces(doc, max_area: float, only=None) -> list[Ref]:
-    """Facce con area fino a `max_area`."""
-    return [r for r, f in _all(doc, FACE, only) if _area(doc, r, f) <= max_area]
+def face_width(doc, ref, face) -> float:
+    """query.face_width con memoria per shape."""
+    return doc.body(ref.body).topo.cached(("width", ref.index), lambda: query.face_width(face))
+
+
+def search_small_faces(doc, max_area: float, only=None, max_width: float = 0.0) -> list[Ref]:
+    """Facce con area fino a `max_area` oppure larghe fino a `max_width`.
+
+    Il secondo criterio trova le strisce sottili, che possono avere un'area
+    grande perché sono lunghe. Una soglia uguale a zero spegne il suo criterio.
+    """
+    return [r for r, f in _all(doc, FACE, only)
+            if (max_area > 0 and _area(doc, r, f) <= max_area)
+            or (max_width > 0 and face_width(doc, r, f) <= max_width)]
 
 
 def search_short_edges(doc, max_length: float, only=None) -> list[Ref]:

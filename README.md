@@ -26,7 +26,7 @@ python -m femsimp.gui examples/assieme.step
 | Gruppi e Viste | selezioni con nome; viste standard, viste salvate, precedente e successiva |
 | Opzioni | parametri dello strumento attivo, ripetuti come icone accanto alla vista |
 | Proprietà | nome, colore, opacità, materiale, volume, massa, ingombro, dati di facce e spigoli |
-| Strumenti | Tira, Sposta, Riempi, Combina, Dividi, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, primitive |
+| Strumenti | Tira, Sposta, Riempi, Combina, Dividi, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, Facce piccole, primitive |
 | File | apre STEP, BREP e `.femcad`; il formato `.femcad` conserva anche gruppi e viste |
 
 I pulsanti col bordo tratteggiato sono segnaposto: schizzo, Proietta, Interferenze, Facce mancanti, Cuci, Spigoli piccoli, Imprint, Volume fluido, Superficie media.

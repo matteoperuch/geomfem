@@ -58,6 +58,22 @@ def area(shape: TopoDS_Shape) -> float:
     return p.Mass()
 
 
+def face_width(face) -> float:
+    """Larghezza di una faccia: lato corto del rettangolo con stessa area e perimetro.
+
+    È esatta per i rettangoli e una buona stima per le strisce sottili, anche
+    curve. Per forme più compatte di un quadrato (un disco) quel rettangolo non
+    esiste e si usa la radice dell'area.
+    """
+    p = GProp_GProps()
+    BRepGProp.LinearProperties_s(face, p)
+    a, half = area(face), p.Mass() / 2
+    delta = half * half - 4 * a
+    # Forma equivalente a (half - sqrt(delta)) / 2, ma senza sottrarre due
+    # numeri quasi uguali quando la striscia è molto sottile.
+    return 2 * a / (half + math.sqrt(delta)) if delta > 0 else math.sqrt(a)
+
+
 def length(edge) -> float:
     """Lunghezza dello spigolo; 0 per uno spigolo degenere."""
     p = GProp_GProps()

@@ -116,6 +116,62 @@ def test_fill_removes_hole():
     assert query.volume(out) == pytest.approx(16000)
 
 
+def test_fill_reports_when_nothing_changes():
+    """Il solo fondo di un foro non si può togliere: va detto, non finto."""
+    h = ops.combine(ops.box(40, 40, 10), [ops.cylinder(1, 9, (0, 0, 4))], "subtract")
+    bottom = Topology(h).index(FACE, face_at(h, 2, 4))
+    with pytest.raises(ops.OpError):
+        ops.fill(h, [bottom])
+    with pytest.raises(ops.OpError):
+        ops.remove_small_faces(h, [bottom])
+
+
+def _small(shape, area, width=0.0):
+    """Indici delle facce piccole di una shape, trovati come fa lo strumento."""
+    doc = Document()
+    b = doc.add_body(shape)
+    return [r.index for r in power.search_small_faces(doc, area, b.id, width)]
+
+
+def test_small_faces_search():
+    """Larghezza esatta su un rettangolo; una striscia lunga si trova solo per larghezza."""
+    b = ops.box(40, 40, 10)
+    assert query.face_width(face_at(b, 0, 20)) == pytest.approx(10)
+    c = ops.chamfer_edges(b, [Topology(b).sub(EDGE, 1)], 0.05)      # larga 0,07
+    assert _small(c, 0.5) == []
+    assert len(_small(c, 0, 0.1)) == 1
+    assert _small(c, 0, 0) == []                                    # zero = criterio spento
+
+
+def test_small_faces_removal():
+    """Smusso minuscolo, frammenti complanari e una sporgenza: tornano i volumi esatti."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    b = ops.box(40, 40, 10)
+    bump = [ops.box(0.5, 0.5, 0.2, (5, 5, 10))]
+    chamfer = ops.chamfer_edges(b, [Topology(b).sub(EDGE, 1)], 0.05)
+    strip = BRepAlgoAPI_Fuse(b, ops.box(0.05, 40, 10, (20.025, 0, 0))).Shape()     # senza unire le facce
+    for shape, n, volume in ((chamfer, 1, 16000), (strip, 4, 16000 + 0.05 * 40 * 10),
+                             (ops.combine(b, bump, "unite"), 5, 16000)):
+        small = _small(shape, 0.5, 0.1)
+        assert len(small) == n
+        out, removed, left = ops.remove_small_faces(shape, small)
+        assert (removed, left) == (n, [])
+        assert query.volume(out) == pytest.approx(volume, abs=1e-6)
+        assert Topology(out).count(FACE) == 6
+
+
+def test_small_faces_partial():
+    """Una faccia impossibile non blocca le altre e viene restituita."""
+    b = ops.combine(ops.box(40, 40, 10), [ops.box(0.5, 0.5, 0.2, (5, 5, 10))], "unite")
+    b = ops.combine(b, [ops.cylinder(1, 9, (-5, 0, 4))], "subtract")
+    small = _small(b, 1)                       # 5 della sporgenza e il fondo del foro
+    assert len(small) == 6
+    out, removed, left = ops.remove_small_faces(b, small)
+    assert removed == 5 and len(left) == 1
+    assert query.area(Topology(out).sub(FACE, left[0])) == pytest.approx(math.pi / 4)
+    assert query.volume(out) == pytest.approx(16000 - math.pi / 4 * 6)
+
+
 def test_combine_split_shell_mirror():
     """Booleane, divisione, svuotamento e specchio con volumi esatti."""
     a, b = ops.box(10, 10, 10), ops.box(10, 10, 10, (5, 0, 0))

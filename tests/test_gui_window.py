@@ -172,6 +172,21 @@ def test_simplify_tool(window):
     assert v[2] == pytest.approx(math.pi * (25 ** 2 - 10 ** 2) * 8)
 
 
+def test_small_faces_tool(window):
+    """Facce piccole: trova, elenca, elimina; annulla riporta la geometria."""
+    doc = Document()
+    doc.add_body(ops.combine(ops.box(40, 40, 10), [ops.box(0.5, 0.5, 0.2, (5, 5, 10))], "unite"))
+    window._load(doc)
+    window.set_tool("small_faces")
+    window.tool.find()
+    assert len(window.selection) == window.tool.list.count() == 5
+    window.tool.apply()
+    assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(16000)
+    assert "5" in window.tool.message.text() and not window.selection.refs
+    window.actions_["undo"].trigger()
+    assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(16000.05)
+
+
 def test_views(window, box):
     """Vista standard, vista salvata e ritorno alla precedente."""
     v = window.view

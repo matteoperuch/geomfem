@@ -89,6 +89,7 @@ SVG = {
     "check": f'{_cube(14, 15, 11)}<path d="M16 23l4 5 9-12" fill="none" stroke="#2e9a55" stroke-width="3.200" stroke-linecap="round" stroke-linejoin="round"/>',
     "heal": f'{_cube(16, 17, 12)}<path d="M20 4v10M15 9h10" fill="none" stroke="#2e9a55" stroke-width="3.500" stroke-linecap="round"/>',
     "merge": f'<path d="M4 20l8-5 16 0-8 5z" fill="{_O}" {_L}/><path d="M12 20l5-5" stroke="#a85f10" stroke-width="1.500" stroke-dasharray="2 2"/><path d="M8 9h7M24 9h-7M12 6l3 3-3 3M20 6l-3 3 3 3" {_B}/>',
+    "small_faces": f'{_cube(14, 18, 12)}<path d="M14 18l10.400-6v2.600L14 20.600z" fill="{_O}" stroke="#a85f10" stroke-width="1"/><circle cx="24" cy="8" r="6" fill="#fff" stroke="#c8402f" stroke-width="1.800"/><path d="M21.500 5.500l5 5M26.500 5.500l-5 5" stroke="#c8402f" stroke-width="1.800" stroke-linecap="round"/>',
     "simplify": f'{_cube(12, 19, 11)}<circle cx="23" cy="9" r="6.500" fill="{_O}" {_L}/><path d="M20 9h6" stroke="#fff" stroke-width="2.200"/>',
     "imprint": f'<path d="M4 18l12-6 12 6-12 6z" fill="#b4c4d1" {_L}/><ellipse cx="16" cy="18" rx="5" ry="2.500" fill="{_O}" {_L}/>',
     "interference": f'<rect x="4" y="9" width="15" height="15" fill="#b4c4d1" {_L}/><rect x="13" y="5" width="15" height="15" fill="#c8402f" fill-opacity=".6" {_L}/>',

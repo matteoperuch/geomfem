@@ -20,7 +20,8 @@ import math
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
-                               QLabel, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget)
+                               QLabel, QListWidget, QListWidgetItem,
+                               QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from OCP.AIS import (AIS_Manipulator, AIS_ManipulatorObjectSequence, AIS_MM_Rotation,
                      AIS_MM_Scaling, AIS_MM_Translation, AIS_MM_TranslationPlane)
@@ -881,6 +882,89 @@ class SimplifyTool(Tool):
             self.say(msg, bool(failed))
 
 
+class SmallFacesTool(Tool):
+    """Facce piccole: trova le facce sotto una dimensione e le elimina."""
+    key, title, apply_text = "small_faces", "Facce piccole", "Elimina facce"
+    hint = "Trova le facce sotto una certa area o larghezza e le elimina estendendo quelle vicine."
+
+    MAX_ROWS = 200      # righe mostrate: oltre, l'elenco non sarebbe leggibile
+
+    def build(self):
+        """Soglie, pulsante di ricerca ed elenco dei risultati."""
+        self.area = self.number("Area massima", 1.0, 0, 1e6, 0.5, " mm²")
+        self.width = self.number("Larghezza massima", 0.1, 0, 1e6, 0.05)
+        for w in (self.area, self.width):
+            w.setToolTip("Basta che una delle due soglie sia rispettata. Zero la disattiva.")
+        self._scope: list[int] = []
+        find = QPushButton("Trova facce")
+        find.clicked.connect(self.find)
+        self.form.addRow(find)
+        self.list = QListWidget(toolTip="Clic: inquadra la faccia")
+        self.list.setFixedHeight(80)
+        self.list.itemClicked.connect(lambda it: self.win.view.fit_refs(
+            [Ref(*it.data(Qt.UserRole))], margin=2))      # margine largo: si deve capire dove si trova
+        self.list.hide()
+        self.form.addRow(self.list)
+
+    def activate(self):
+        """I corpi selezionati adesso sono quelli su cui lavorare."""
+        self.say()
+        self._scope = [r.body for r in self.win.selection.of(BODY)]
+        self.update_preview()
+
+    def update_preview(self):
+        """Riporta nell'elenco le facce selezionate, che sono quelle da eliminare."""
+        doc, faces = self.win.doc, self.win.selection.of(FACE)
+        self.button.setEnabled(bool(faces))
+        self.list.clear()
+        self.list.setVisible(bool(faces))
+        for r in faces[:self.MAX_ROWS]:
+            f = doc.shape_of(r)
+            it = QListWidgetItem(f"{doc.body(r.body).name}: {query.area(f):.4g} mm², "
+                                 f"larga {power.face_width(doc, r, f):.3g} mm")
+            it.setData(Qt.UserRole, tuple(r))
+            self.list.addItem(it)
+        if len(faces) > self.MAX_ROWS:
+            self.list.addItem(f"... e altre {len(faces) - self.MAX_ROWS}")
+            self.list.item(self.MAX_ROWS).setFlags(Qt.NoItemFlags)
+
+    def find(self):
+        """Seleziona nel modello le facce sotto soglia."""
+        doc = self.win.doc
+        bodies = [r.body for r in self.win.selection.of(BODY)] or \
+                 [i for i in self._scope if doc.body(i)] or [None]
+        found = [r for b in bodies
+                 for r in power.search_small_faces(doc, self.area.value(), b, self.width.value())]
+        self.win.selection.set(found)
+        self.say(f"Trovate {len(found)} facce. Con Ctrl + clic nella vista escludi quelle da tenere." if found
+                 else "Nessuna faccia sotto queste soglie.")
+
+    def apply(self):
+        """Elimina le facce selezionate; quelle non riuscite restano selezionate."""
+        doc, faces = self.win.doc, self.win.selection.of(FACE)
+        removed, left = [], []
+
+        def run():
+            """Un corpo alla volta: un fallimento non blocca gli altri."""
+            for bid in dict.fromkeys(r.body for r in faces):
+                b, mine = doc.body(bid), [r.index for r in faces if r.body == bid]
+                try:
+                    b.shape, n, rest = ops.remove_small_faces(b.shape, mine)
+                except ops.OpError:
+                    n, rest = 0, mine
+                removed.append(n)
+                left.extend(Ref(bid, FACE, i) for i in rest)
+            if not sum(removed):
+                raise ops.OpError("Nessuna faccia eliminata: OCCT non riesce a richiudere il solido "
+                                  "estendendo le facce vicine.")
+        if faces and self.modify("Facce piccole", run):
+            self.win.selection.set(left)
+            msg = f"Facce eliminate: {sum(removed)}."
+            if left:
+                msg += f" Non riuscite: {len(left)}, ancora selezionate."
+            self.say(msg, bool(left))
+
+
 TOOLS = [SelectTool, PullTool, MoveTool, FillTool, CombineTool, SplitTool, ShellTool, MirrorTool,
          PatternTool, SectionTool, MeasureTool, BoxTool, CylinderTool, ConeTool, SphereTool,
-         SimplifyTool]
+         SimplifyTool, SmallFacesTool]

@@ -412,8 +412,8 @@ class OccView(QWidget):
         d = self.view.Camera().Direction()
         return -d.X(), -d.Y(), -d.Z()
 
-    def fit_refs(self, refs) -> None:
-        """Inquadra gli elementi indicati."""
+    def fit_refs(self, refs, margin: float = 0.15) -> None:
+        """Inquadra gli elementi indicati, con un bordo pari a `margin` volte la loro dimensione."""
         b = Bnd_Box()
         for r in refs:
             s = self.doc.shape_of(r)
@@ -422,7 +422,7 @@ class OccView(QWidget):
         if b.IsVoid():
             return self.fit()
         # Un vertice o una faccia minuscola darebbero uno zoom eccessivo.
-        b.Enlarge(max(1e-3, 0.15 * math.sqrt(b.SquareExtent())))
+        b.Enlarge(max(1e-3, margin * math.sqrt(b.SquareExtent())))
         self.view.FitAll(b, 0.1, False)
         self.view.ZFitAll()
         self.redraw()

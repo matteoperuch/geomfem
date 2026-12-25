@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import math
 
-from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
-                             BRepAlgoAPI_Splitter)
+from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Defeaturing,
+                             BRepAlgoAPI_Fuse, BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
@@ -18,6 +18,7 @@ from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
 from OCP.GeomAbs import GeomAbs_Intersection
+from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopTools import TopTools_ListOfShape
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
@@ -207,6 +208,109 @@ def fill(shape, face_indices) -> TopoDS_Shape:
     if feat.status != "removed":
         raise OpError("Riempi: OCCT non riesce a richiudere il solido senza queste facce.")
     return _guard("Riempi", lambda: _unify(out))
+
+
+def _tracked_defeature(shape, faces, max_change: float):
+    """Toglie `faces` e restituisce (shape nuova, funzione che ritrova le altre facce).
+
+    Restituisce None se OCCT fallisce, se una faccia è ancora presente, se il
+    solido non è valido o se il volume cambia più di `max_change`.
+    """
+    lst = TopTools_ListOfShape()
+    for f in faces:
+        lst.Append(f)
+    algo = BRepAlgoAPI_Defeaturing()
+    algo.SetShape(shape)
+    algo.AddFacesToRemove(lst)
+    algo.SetToFillHistory(True)      # serve per seguire le facce non ancora tolte
+    try:
+        algo.Build()
+        if not algo.IsDone():
+            return None
+        out = _finish(algo.Shape(), "Facce piccole")
+    except Exception:                # OpError oppure Standard_Failure di OCCT
+        return None
+    adj = Adjacency(out)
+
+    def follow(face):
+        """Faccia corrispondente nel risultato, None se non c'è più."""
+        if adj.index(face):
+            return face
+        changed = list(algo.Modified(face))
+        return changed[0] if changed and adj.index(changed[0]) else None
+
+    if any(follow(f) is not None for f in faces):
+        return None
+    if abs(query.volume(out) - query.volume(shape)) > max_change:
+        return None
+    return out, follow
+
+
+def remove_small_faces(shape, face_indices) -> tuple[TopoDS_Shape, int, list[int]]:
+    """Elimina facce piccole estendendo le vicine (comando Facce piccole).
+
+    Restituisce (shape nuova, numero di facce eliminate, indici nella shape
+    nuova di quelle rimaste). Le facce vicine tra loro formano un gruppo: una
+    piccola sporgenza, per esempio, si toglie solo tutta insieme. L'ordine è:
+    tutte le facce, poi un gruppo alla volta, poi una faccia alla volta.
+
+    Controllo sul volume: togliere facce di area totale A può spostare al
+    massimo un volume dell'ordine di A^1,5. Una variazione maggiore vuol dire
+    che OCCT ha esteso le vicine troppo lontano, e il risultato si scarta.
+    """
+    adj = Adjacency(shape)
+    todo, groups = set(face_indices), []
+    while todo:
+        group, front = [], [todo.pop()]
+        while front:
+            i = front.pop()
+            group.append(i)
+            near = adj.neighbours(i) & todo
+            todo -= near
+            front += near
+        groups.append([adj.face(i) for i in sorted(group)])
+    limit = lambda fs: sum(query.area(f) for f in fs) ** 1.5 + 1e-9
+    total = sum(map(len, groups))
+
+    current = shape
+    done = _tracked_defeature(current, [f for g in groups for f in g], sum(map(limit, groups)))
+    if done:
+        current, left = done[0], []
+    else:
+        left = groups
+        for split_groups in (False, True):
+            queue = [[f] for g in left for f in g] if split_groups else left
+            left = []
+            while queue:
+                g = queue.pop(0)
+                done = _tracked_defeature(current, g, limit(g))
+                if not done:
+                    left.append(g)
+                    continue
+                current, follow = done
+                # Le altre facce possono essere cambiate o sparite insieme a queste.
+                queue, left = ([[n for f in h if (n := follow(f)) is not None] for h in part]
+                               for part in (queue, left))
+                queue, left = [h for h in queue if h], [h for h in left if h]
+
+    # Unione finale: riassorbe anche i frammenti complanari non rimossi prima.
+    up = ShapeUpgrade_UnifySameDomain(current, True, True, False)
+    up.Build()
+    out, rest = up.Shape(), []
+    if BRepCheck_Analyzer(out).IsValid():
+        adj = Adjacency(out)
+        for f in (f for g in left for f in g):
+            changed = list(up.History().Modified(f))
+            new = changed[0] if changed else f
+            # Se è confluita in una faccia più grande non è più una faccia piccola.
+            if adj.index(new) and query.area(new) <= 1.01 * query.area(f):
+                rest.append(adj.index(new))
+    else:
+        out, adj = current, Adjacency(current)
+        rest = [adj.index(f) for g in left for f in g]
+    if len(rest) == total:
+        raise OpError("Facce piccole: OCCT non riesce a richiudere il solido senza queste facce.")
+    return _finish(out, "Facce piccole"), total - len(rest), rest
 
 
 def combine(target, tools, op: str) -> TopoDS_Shape:

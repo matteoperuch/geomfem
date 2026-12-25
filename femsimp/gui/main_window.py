@@ -32,7 +32,7 @@ FILTER_BUTTONS = [("smart", "smart", "Facce, spigoli e vertici (rettangolo: corp
 class MainWindow(QMainWindow):
     """Finestra principale dell'applicazione."""
 
-    LAYOUT_VERSION = 1      # da aumentare quando cambiano i pannelli
+    LAYOUT_VERSION = 2      # da aumentare quando cambiano i pannelli
 
     def __init__(self):
         super().__init__()
@@ -200,7 +200,7 @@ class MainWindow(QMainWindow):
         r.page(
             "Ripara",
             G("Solidi").large(a["heal"], a["check"]),
-            G("Facce").large(a["merge"], a["fill"]).small(soon("Facce mancanti", "face"), soon("Cuci", "line"),
+            G("Facce").large(a["small_faces"], a["merge"], a["fill"]).small(soon("Facce mancanti", "face"), soon("Cuci", "line"),
                                                          soon("Spigoli piccoli", "edge")))
         r.page(
             "Prepara",
@@ -250,7 +250,7 @@ class MainWindow(QMainWindow):
         for t in ("Selezione", "Gruppi", "Viste"):
             self.tabifyDockWidget(self.docks["Struttura"], self.docks[t])
         self.docks["Struttura"].raise_()
-        self.resizeDocks([self.docks[t] for t in ("Struttura", "Opzioni", "Proprietà")], [240, 300, 190], Qt.Vertical)
+        self.resizeDocks([self.docks[t] for t in ("Struttura", "Opzioni", "Proprietà")], [200, 375, 160], Qt.Vertical)
         self.resizeDocks([self.docks["Struttura"]], [320], Qt.Horizontal)
 
     def _build_status(self) -> None:
