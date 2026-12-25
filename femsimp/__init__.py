@@ -11,6 +11,7 @@ Il pacchetto è organizzato come una pipeline di moduli indipendenti:
     mesh       mesh tetraedrica di confronto con Gmsh
     pipeline   orchestrazione dei passi e costruzione del report
     cli        interfaccia a riga di comando (comando `femsimp`)
+    gui        interfaccia grafica CAD (comando `femsimp-gui`), senza mesh
 
 Uso tipico da Python:
 
@@ -19,4 +20,4 @@ Uso tipico da Python:
 """
 
 # Versione del pacchetto: tenerla allineata a `pyproject.toml` e ai documenti.
-__version__ = "0.2.0"
+__version__ = "0.3.0"

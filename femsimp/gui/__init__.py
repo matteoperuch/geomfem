@@ -1,0 +1,23 @@
+"""Interfaccia grafica di FEM Simplifier: un CAD diretto con layout in stile SpaceClaim.
+
+Il sottopacchetto è separato dalla pipeline a riga di comando e non importa mai
+`femsimp.mesh` né `femsimp.pipeline`: la meshatura (e quindi Gmsh) non serve
+per usare l'interfaccia.
+
+    app          avvio dell'applicazione (comando `femsimp-gui`)
+    main_window  finestra principale: ribbon, pannelli, menu, comandi
+    viewer       vista 3D Open CASCADE dentro un widget Qt
+    tools        strumenti interattivi (Seleziona, Tira, Sposta, Riempi, ...)
+    panels       Struttura, Selezione, Gruppi, Viste, Opzioni, Proprietà
+    ribbon       barra multifunzione a schede
+    icons        icone disegnate in SVG
+    theme        colori e foglio di stile
+    document     modello dati: albero dei componenti, corpi, gruppi, annulla
+    files        apertura e salvataggio (STEP con nomi e colori, BREP, .femcad)
+    ops          operazioni di modellazione sui solidi
+    query        misure e descrizione di facce, spigoli e vertici
+    power        Power Selection: ricerca di geometria simile
+
+I moduli document, files, ops, query e power non dipendono da Qt: si possono
+usare e testare senza aprire finestre.
+"""

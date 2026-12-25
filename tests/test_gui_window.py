@@ -1,0 +1,202 @@
+"""Test della finestra: mouse simulato sulla vista 3D vera.
+
+Servono PySide6 e uno schermo. Su Linux senza schermo:
+    xvfb-run -s "-screen 0 1440x900x24" pytest
+Altrimenti questi test vengono saltati.
+"""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PySide6")
+if sys.platform.startswith("linux"):
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("serve uno schermo X11", allow_module_level=True)
+    os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "examples"))
+
+from OCP.gp import gp_Pnt
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
+
+from femsimp.gui import ops, query, theme
+from femsimp.gui.document import BODY, EDGE, FACE, Document, Ref
+from make_assembly import make_assembly
+
+
+@pytest.fixture(scope="module")
+def window(tmp_path_factory):
+    """Una sola finestra per tutti i test, con impostazioni in una cartella temporanea."""
+    from femsimp.gui.main_window import MainWindow
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp_path_factory.mktemp("cfg")))
+    app = QApplication.instance() or QApplication([])
+    theme.apply(app)
+    w = MainWindow()
+    # Le impostazioni vere dell'utente non devono influenzare i test, né cambiare.
+    w._settings = QSettings(str(tmp_path_factory.mktemp("ini") / "gui.ini"), QSettings.IniFormat)
+    w.resize(1300, 850)
+    w.show()
+    for _ in range(20):
+        app.processEvents()
+    yield w
+    w.doc.modified = False
+    w.close()
+
+
+@pytest.fixture
+def box(window):
+    """Documento con un cubo 20 x 20 x 20 centrato sull'origine, visto in isometria."""
+    doc = Document()
+    b = doc.add_body(ops.box(20, 20, 20), "Cubo")
+    window._load(doc)
+    window.view.set_filter("smart")
+    window.view.set_standard("Isometrica")
+    QApplication.processEvents()
+    return b
+
+
+def _event(w, kind, x, y, button, buttons, mod=Qt.NoModifier):
+    """Invia un evento del mouse alla vista."""
+    p = QPointF(x, y)
+    QApplication.sendEvent(w.view, QMouseEvent(kind, p, w.view.mapToGlobal(p), button, buttons, mod))
+
+
+def _pixel(w, *xyz):
+    """Posizione in pixel logici di un punto del modello."""
+    x, y = w.view.to_pixel(gp_Pnt(*map(float, xyz)))
+    r = w.view.devicePixelRatioF()
+    return x / r, y / r
+
+
+def _click(w, x, y, mod=Qt.NoModifier):
+    """Clic sinistro."""
+    _event(w, QEvent.MouseMove, x, y, Qt.NoButton, Qt.NoButton)
+    _event(w, QEvent.MouseButtonPress, x, y, Qt.LeftButton, Qt.LeftButton, mod)
+    _event(w, QEvent.MouseButtonRelease, x, y, Qt.LeftButton, Qt.NoButton, mod)
+
+
+def _drag(w, x0, y0, x1, y1, button=Qt.LeftButton):
+    """Trascinamento in dieci passi."""
+    _event(w, QEvent.MouseMove, x0, y0, Qt.NoButton, Qt.NoButton)
+    _event(w, QEvent.MouseButtonPress, x0, y0, button, button)
+    for i in range(1, 11):
+        _event(w, QEvent.MouseMove, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, Qt.NoButton, button)
+    _event(w, QEvent.MouseButtonRelease, x1, y1, button, Qt.NoButton)
+
+
+def test_click_selects_face_and_body(window, box):
+    """Clic = faccia, Ctrl + clic = aggiunge, clic nel vuoto = svuota."""
+    top = _pixel(window, 0, 0, 20)
+    _click(window, *top)
+    assert [r.kind for r in window.selection.refs] == [FACE]
+    assert query.center_normal(window.doc.shape_of(window.selection.refs[0]))[1].Z() == pytest.approx(1)
+    _click(window, *_pixel(window, 10, 0, 10), Qt.ControlModifier)
+    assert len(window.selection) == 2
+    _click(window, 5, window.view.height() / 2)
+    assert not window.selection.refs
+
+
+def test_drag_pull_and_undo(window, box):
+    """Trascinando verso l'alto la faccia superiore il cubo cresce; annulla lo riporta com'era."""
+    window.set_tool("pull")
+    x, y = _pixel(window, 0, 0, 20)
+    x1, y1 = _pixel(window, 0, 0, 30)
+    _drag(window, x, y, x1, y1)
+    height = query.bbox(window.doc.bodies()[0].shape)[5]
+    assert height == pytest.approx(30, abs=0.8)       # scatto a valori tondi
+    window.actions_["undo"].trigger()
+    assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(8000)
+
+
+def test_round_from_options(window, box):
+    """Spigolo selezionato, valore scritto, Applica."""
+    window.set_tool("pull")
+    window.selection.set([Ref(box.id, EDGE, 1)])
+    window.tool.value.setValue(2)
+    window.tool.apply()
+    import math
+    assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(8000 - (4 - math.pi) * 20)
+
+
+def test_failed_operation_keeps_document(window, box):
+    """Un'operazione impossibile mostra un avviso e non lascia tracce."""
+    window.set_tool("pull")
+    window.selection.set([Ref(box.id, EDGE, 1)])
+    window.tool.value.setValue(500)
+    window.tool.apply()
+    assert window.tool.message.text() and window.doc.undo_label() is None
+    assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(8000)
+
+
+def test_move_with_values(window, box):
+    """Sposta con valori scritti; la selezione resta sul corpo."""
+    window.selection.set([Ref(box.id, FACE, 1)])
+    window.set_tool("move")
+    assert window.selection.refs == [Ref(box.id, BODY)]     # la faccia vale per il corpo
+    window.tool.d[0].setValue(15)
+    window.tool.apply()
+    assert query.bbox(window.doc.bodies()[0].shape)[0] == pytest.approx(5)
+    assert window.selection.refs == [Ref(box.id, BODY)]
+
+
+def test_box_selection_and_tree(window):
+    """Il rettangolo prende tutti i corpi e l'albero li evidenzia; la visibilità li toglie."""
+    window._load(make_assembly())
+    QApplication.processEvents()
+    v = window.view
+    _drag(window, 2, 2, v.width() - 3, v.height() - 3)
+    assert len(window.selection.bodies()) == 7
+    assert len(window.tree.selectedItems()) == 7
+    plate = window.doc.bodies()[0]
+    window.modify("Nascondi", lambda: setattr(plate, "visible", False))
+    assert v.ais_of(plate.id) is None
+
+
+def test_simplify_tool(window):
+    """Semplifica trova le feature della piastra e della flangia e le rimuove."""
+    window._load(make_assembly())
+    window.set_tool("simplify")
+    window.tool.find()
+    assert len(window.selection) == 26       # 14 facce di fori e 12 di raccordi
+    window.tool.apply()
+    v = [query.volume(b.shape) for b in window.doc.bodies()]
+    import math
+    assert v[0] == pytest.approx(100 * 60 * 20 - math.pi * 100 * 20)
+    assert v[2] == pytest.approx(math.pi * (25 ** 2 - 10 ** 2) * 8)
+
+
+def test_views(window, box):
+    """Vista standard, vista salvata e ritorno alla precedente."""
+    v = window.view
+    v.set_standard("Alto")
+    top = v.camera()
+    v.set_standard("Fronte")
+    assert v.camera()["up"] == pytest.approx([0, 0, 1], abs=1e-6)
+    v.set_camera(top)
+    assert v.camera()["eye"] == pytest.approx(top["eye"], abs=1e-3)
+    v.step_history(-1)
+    assert v.camera()["up"] == pytest.approx([0, 0, 1], abs=1e-6)
+
+
+def test_every_tool_opens(window, box):
+    """Ogni strumento si attiva con e senza selezione, e Applica non solleva errori."""
+    for key in window.tools:
+        window.selection.clear()
+        window.set_tool(key)
+        window.tool.apply()
+        window.selection.set([Ref(box.id, BODY)])
+        window.set_tool(key)
+    window.view.set_section(None)
+
+
+def test_decimal_comma(window):
+    """Virgola e punto sono entrambi separatori decimali."""
+    n = window.tools["pull"].value
+    assert n.valueFromText("2,5") == n.valueFromText("2.5") == 2.5

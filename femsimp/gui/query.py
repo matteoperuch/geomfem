@@ -1,0 +1,208 @@
+"""Misure e descrizione di corpi, facce, spigoli e vertici.
+
+Usato dal pannello Proprietà, dallo strumento Misura e dalla barra di stato.
+"""
+from __future__ import annotations
+
+import math
+
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.BRepGProp import BRepGProp
+from OCP.Bnd import Bnd_Box
+from OCP.GProp import GProp_GProps
+from OCP.GeomAbs import (GeomAbs_BSplineSurface, GeomAbs_BezierSurface, GeomAbs_Circle,
+                         GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Ellipse, GeomAbs_Line,
+                         GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus)
+from OCP.TopoDS import TopoDS_Shape
+from OCP.gp import gp_Dir, gp_Pnt
+
+from ..recognize import face_center_uv, face_normal, is_concave_cylinder
+from .document import BODY, EDGE, FACE, VERTEX
+
+# Densità in kg/m³. Le lunghezze del modello sono in millimetri.
+MATERIALS = {"Acciaio": 7850.0, "Alluminio": 2700.0, "Titanio": 4430.0,
+             "Ghisa": 7200.0, "Rame": 8960.0, "ABS": 1050.0}
+
+SURFACES = {GeomAbs_Plane: "Piano", GeomAbs_Cylinder: "Cilindro", GeomAbs_Cone: "Cono",
+            GeomAbs_Sphere: "Sfera", GeomAbs_Torus: "Toro",
+            GeomAbs_BSplineSurface: "BSpline", GeomAbs_BezierSurface: "Bezier"}
+CURVES = {GeomAbs_Line: "Linea", GeomAbs_Circle: "Cerchio", GeomAbs_Ellipse: "Ellisse"}
+
+
+def bbox(shape: TopoDS_Shape) -> tuple | None:
+    """Ingombro (xmin, ymin, zmin, xmax, ymax, zmax), None se la shape è vuota.
+
+    AddOptimal calcola il box sulla geometria esatta: Add_s su superfici curve
+    darebbe un ingombro più grande del vero.
+    """
+    b = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, b, False, False)
+    return None if b.IsVoid() else b.Get()
+
+
+def volume(shape: TopoDS_Shape) -> float:
+    """Volume della shape, in valore assoluto (vedi femsimp.topo.stats)."""
+    p = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, p)
+    return abs(p.Mass())
+
+
+def area(shape: TopoDS_Shape) -> float:
+    """Area totale delle facce."""
+    p = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, p)
+    return p.Mass()
+
+
+def length(edge) -> float:
+    """Lunghezza dello spigolo; 0 per uno spigolo degenere."""
+    p = GProp_GProps()
+    BRepGProp.LinearProperties_s(edge, p)
+    return p.Mass()
+
+
+def centroid(shape: TopoDS_Shape) -> gp_Pnt:
+    """Baricentro del volume."""
+    p = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, p)
+    return p.CentreOfMass()
+
+
+def is_valid(shape: TopoDS_Shape) -> bool:
+    """Esito del controllo topologico di OCCT."""
+    return BRepCheck_Analyzer(shape).IsValid()
+
+
+def surface(face) -> dict:
+    """Tipo e parametri della superficie di una faccia.
+
+    Chiavi: type (nome italiano), radius (None se non definito), axis
+    (gp_Ax1 per cilindri, coni e tori), concave (solo cilindri).
+    """
+    ad = BRepAdaptor_Surface(face)
+    t = ad.GetType()
+    out = {"type": SURFACES.get(t, "Altra"), "radius": None, "axis": None, "concave": None}
+    if t == GeomAbs_Cylinder:
+        c = ad.Cylinder()
+        out.update(radius=c.Radius(), axis=c.Axis(), concave=is_concave_cylinder(face))
+    elif t == GeomAbs_Cone:
+        out.update(axis=ad.Cone().Axis())
+    elif t == GeomAbs_Torus:
+        out.update(radius=ad.Torus().MinorRadius(), axis=ad.Torus().Axis())
+    elif t == GeomAbs_Sphere:
+        out.update(radius=ad.Sphere().Radius())
+    return out
+
+
+def curve(edge) -> dict:
+    """Tipo, raggio e direzione della curva di uno spigolo.
+
+    `direction` è la direzione della linea o l'asse del cerchio, None altrimenti.
+    """
+    if BRep_Tool.Degenerated_s(edge):
+        return {"type": "Degenere", "radius": None, "direction": None}
+    ad = BRepAdaptor_Curve(edge)
+    t = ad.GetType()
+    out = {"type": CURVES.get(t, "Curva"), "radius": None, "direction": None}
+    if t == GeomAbs_Line:
+        out["direction"] = ad.Line().Direction()
+    elif t == GeomAbs_Circle:
+        out.update(radius=ad.Circle().Radius(), direction=ad.Circle().Axis().Direction())
+    return out
+
+
+def center_normal(face) -> tuple[gp_Pnt, gp_Dir | None]:
+    """Punto centrale della faccia e normale uscente dal materiale."""
+    u, v, _ = face_center_uv(face)
+    return face_normal(face, u, v)
+
+
+def direction_of(kind: str, shape) -> gp_Dir | None:
+    """Direzione caratteristica: normale del piano, asse o direzione della linea."""
+    if kind == FACE:
+        s = surface(shape)
+        if s["type"] == "Piano":
+            return center_normal(shape)[1]
+        return s["axis"].Direction() if s["axis"] else None
+    if kind == EDGE:
+        return curve(shape)["direction"]
+    return None
+
+
+def describe(kind: str, shape) -> str:
+    """Descrizione breve, per la barra di stato e l'elenco della selezione."""
+    if kind == BODY:
+        return "Corpo"
+    if kind == FACE:
+        s = surface(shape)
+        if s["radius"]:
+            return f"Faccia {s['type'].lower()} R{s['radius']:.4g}"
+        return f"Faccia {s['type'].lower()}"
+    if kind == EDGE:
+        c = curve(shape)
+        return f"{c['type']} R{c['radius']:.4g}" if c["radius"] else f"{c['type']} L{length(shape):.4g}"
+    return "Vertice"
+
+
+def measure(kind_a: str, a, kind_b: str, b) -> dict:
+    """Distanza minima e angolo tra due elementi.
+
+    Restituisce distance, p1 e p2 (punti di minima distanza) e angle in gradi
+    (None se uno dei due elementi non ha una direzione). L'angolo è quello
+    acuto: il verso delle normali non conta.
+    """
+    d = BRepExtrema_DistShapeShape(a, b)
+    d.Perform()
+    if not d.IsDone() or d.NbSolution() == 0:
+        raise ValueError("Distanza non calcolabile tra questi due elementi.")
+    da, db = direction_of(kind_a, a), direction_of(kind_b, b)
+    angle = None
+    if da is not None and db is not None:
+        angle = math.degrees(da.Angle(db))
+        angle = min(angle, 180 - angle)
+        # Un piano è rappresentato dalla normale: contro una retta o un asse
+        # l'angolo cercato è il complementare.
+        planes = [k == FACE and surface(s)["type"] == "Piano" for k, s in ((kind_a, a), (kind_b, b))]
+        if planes[0] != planes[1]:
+            angle = 90 - angle
+    return {"distance": d.Value(), "p1": d.PointOnShape1(1), "p2": d.PointOnShape2(1),
+            "angle": angle}
+
+
+def properties(kind: str, shape, material: str = "Acciaio") -> list[tuple[str, list]]:
+    """Proprietà geometriche raggruppate per categoria: [(categoria, [(nome, testo)])]."""
+    f = lambda x: f"{x:.6g}"
+    p = lambda q: f"{q.X():.4g}; {q.Y():.4g}; {q.Z():.4g}"
+    if kind == FACE:
+        s = surface(shape)
+        rows = [("Tipo", s["type"]), ("Area", f(area(shape)) + " mm²")]
+        if s["radius"]:
+            rows += [("Raggio", f(s["radius"]) + " mm"), ("Diametro", f(2 * s["radius"]) + " mm")]
+        if s["concave"] is not None:
+            rows.append(("Lato", "Concavo (foro o raccordo interno)" if s["concave"] else "Convesso"))
+        c, n = center_normal(shape)
+        rows.append(("Punto centrale", p(c)))
+        if n is not None and s["type"] == "Piano":
+            rows.append(("Normale", p(n)))
+        return [("Faccia", rows)]
+    if kind == EDGE:
+        c = curve(shape)
+        rows = [("Tipo", c["type"]), ("Lunghezza", f(length(shape)) + " mm")]
+        if c["radius"]:
+            rows += [("Raggio", f(c["radius"]) + " mm"), ("Diametro", f(2 * c["radius"]) + " mm")]
+        if c["direction"]:
+            rows.append(("Direzione", p(c["direction"])))
+        return [("Spigolo", rows)]
+    if kind == VERTEX:
+        return [("Vertice", [("Posizione", p(BRep_Tool.Pnt_s(shape)))])]
+    v, b = volume(shape), bbox(shape)
+    mass = [("Volume", f(v) + " mm³"), ("Area", f(area(shape)) + " mm²"),
+            ("Massa", f(v * 1e-9 * MATERIALS.get(material, 0)) + " kg"),
+            ("Baricentro", p(centroid(shape)))]
+    size = [("Dimensioni", f"{b[3]-b[0]:.5g} × {b[4]-b[1]:.5g} × {b[5]-b[2]:.5g} mm")] if b else []
+    return [("Proprietà di massa", mass), ("Ingombro", size),
+            ("Controllo", [("Geometria valida", "Sì" if is_valid(shape) else "No")])]

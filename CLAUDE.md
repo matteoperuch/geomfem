@@ -18,3 +18,6 @@ Preprocessore di geometria per FEM basato su Open CASCADE (binding `cadquery-ocp
 - Non passare a `cadquery-ocp` 8: cambia l'API (vedi `pyproject.toml`).
 - Lo STEP non conserva le facce condivise dell'imprint: usare `.brep` o generare subito la mesh.
 - Gli indici delle facce sono 1-based, come nelle mappe OCCT.
+- `femsimp/gui` non importa mai `mesh` né `pipeline`: l'interfaccia deve funzionare senza Gmsh.
+- Nell'interfaccia ogni modifica al documento passa da `MainWindow.modify`, che gestisce annulla, errori e aggiornamento dei pannelli.
+- Le shape sono immutabili: un'operazione assegna una shape nuova a `Body.shape`, non modifica quella esistente.
