@@ -93,6 +93,18 @@ def test_ribs_crossing():
     assert ms.disconnected(out) == 1
 
 
+def test_ribs_of_different_height():
+    """Incrocio con altezze diverse: nessuna striscia sporge sopra la nervatura alta."""
+    s = unite(block(0, 0, 0, 100, 100, 6), block(48, 0, 0, 52, 100, 40), block(0, 48, 0, 100, 52, 30))
+    assert area(sheets(s)) == pytest.approx(100 * 100 + 100 * 37 + 100 * 27)
+
+
+def test_plate_flush_with_the_flange():
+    """Piastra a filo con l'ala: la faccia comune a croce non allarga l'ala."""
+    s = unite(block(0, 0, 0, 200, 60, 6), block(98, 30, -40, 102, 160, 6))
+    assert area(sheets(s)) == pytest.approx(200 * 60 + (130 * 46 - 30 * 3))
+
+
 def test_curved_walls():
     """Tubo su piastra e semisfera cava: cilindri e sfere alla quota media."""
     tube = ops.combine(ops.cylinder(40, 50), [ops.cylinder(34, 60)], "subtract")

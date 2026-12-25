@@ -95,6 +95,7 @@ SVG = {
     "interference": f'<rect x="4" y="9" width="15" height="15" fill="#b4c4d1" {_L}/><rect x="13" y="5" width="15" height="15" fill="#c8402f" fill-opacity=".6" {_L}/>',
     "fluid": f'<path d="M9 5v22M23 5v22" fill="none" {_L}/><path d="M9 11h14v10H9z" fill="#7fbbe8" {_L}/>',
     "midsurface": f'<path d="M6 9l14-5v20L6 29z" fill="#dfe8ef" {_L}/><path d="M10 9l14-5v20l-14 5z" fill="{_O}" fill-opacity=".7" {_L}/>',
+    "decompose": f'<path d="M5 3h16v5H5z" fill="{_O}" {_L}/><path d="M11 11h5v10h-5z" fill="#b4c4d1" {_L}/><path d="M5 24h16v5H5z" fill="{_O}" {_L}/><path d="M27 12V4M24 7l3-3 3 3M27 20v8M24 25l3 3 3-3" {_B}/>',
     "side_top": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 9h24" stroke="#12a9b5" stroke-width="4"/>',
     "side_middle": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 16h24" stroke="#e07b00" stroke-width="4"/>',
     "side_bottom": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 23h24" stroke="#2e9a55" stroke-width="4"/>',

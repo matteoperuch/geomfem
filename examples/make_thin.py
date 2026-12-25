@@ -42,7 +42,7 @@ def make_thin():
     ribs = []
     for y in (20, 76):
         # Triangolo: un blocco tagliato da un piano obliquo.
-        parts = ops.split(block(2, y, 2, 55, y + 4, 65), gp_Pnt(55, 0, 12), gp_Dir(1, 0, 1))
+        parts = ops.split(block(4, y, 4, 55, y + 4, 65), gp_Pnt(55, 0, 12), gp_Dir(1, 0, 1))
         ribs.append(min(parts, key=lambda p: query.centroid(p).X()))
     tube = ops.combine(ops.cylinder(40, 45, (115, 50, 0)), [ops.cylinder(34, 60, (115, 50, -5))], "subtract")
     s = ops.combine(s, [*ribs, tube], "unite")

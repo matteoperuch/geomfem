@@ -205,8 +205,9 @@ class MainWindow(QMainWindow):
         r.page(
             "Prepara",
             G("Semplifica").large(a["simplify"], a["fill"], a["merge"]),
+            G("Parti sottili").large(a["decompose"], a["midsurface"]),
             G("Analisi").large(soon("Imprint", "imprint", "Per ora dalla riga di comando: --imprint"),
-                               soon("Volume\nfluido", "fluid"), a["midsurface"]),
+                               soon("Volume\nfluido", "fluid")),
             G("Gruppi").large(a["group"]))
 
     # ================================================================ layout

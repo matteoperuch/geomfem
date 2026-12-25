@@ -28,9 +28,9 @@ from OCP.AIS import (AIS_Manipulator, AIS_ManipulatorObjectSequence, AIS_MM_Rota
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Ax1, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
-from .. import midsurface as ms
+from .. import midsurface as ms, thinwalls
 from . import ops, power, query, theme
-from .document import BODY, EDGE, FACE, Component, Ref
+from .document import BODY, EDGE, FACE, PALETTE, Component, Ref
 from .files import compound
 from .icons import icon
 
@@ -967,6 +967,105 @@ class SmallFacesTool(Tool):
             self.say(msg, bool(left))
 
 
+class DecomposeTool(Tool):
+    """Scomponi: pulisce profili e travi saldate e li divide in elementi sottili."""
+    key, title, apply_text = "decompose", "Scomponi", "Pulisci e scomponi"
+    hint = "Toglie raccordi e cordoni di saldatura, poi divide il solido in anime, ali, nervature e tubi."
+
+    def build(self):
+        """Soglie della pulizia e opzioni."""
+        self.radius = self.number("Raccordi: R massimo", 25.0, 0, 1e6)
+        self.weld = self.number("Cordoni: lato massimo", 10.0, 0, 1e6)
+        for w in (self.radius, self.weld):
+            w.setToolTip("Zero lascia queste facce come sono. Le pieghe delle lamiere non si toccano mai.")
+        find = QPushButton("Mostra raccordi e cordoni", toolTip="Facoltativo: per controllare prima di applicare")
+        find.clicked.connect(self.find)
+        self.form.addRow(find)
+        self.divide = self.check("Dividi in elementi", True)
+        self._scope: list[int] = []
+        self._shown = False         # True dopo "Mostra": vale la selezione dell'utente
+
+    def activate(self):
+        """I corpi selezionati adesso sono quelli su cui lavorare."""
+        self.say()
+        self._scope, self._shown = self.win.selection.bodies(), False
+        self.update_preview()
+
+    def update_preview(self):
+        """Il pulsante serve solo se c'è un solido su cui lavorare."""
+        self.button.setEnabled(bool(self._bodies()))
+
+    def _bodies(self) -> list:
+        """Solidi visibili della selezione corrente, di quella iniziale, o tutti."""
+        doc = self.win.doc
+        ids = [] if self._shown else self.win.selection.bodies()
+        chosen = [b for b in map(doc.body, ids or self._scope) if b] or doc.bodies()
+        return [b for b in chosen if doc.is_shown(b.id) and not query.is_surface(b.shape)]
+
+    def _blends(self, body) -> tuple[list, list]:
+        """Raccordi e cordoni di un corpo; si ricalcolano solo se cambia qualcosa."""
+        args = self.radius.value(), self.weld.value()
+        return body.topo.cached(("blends", *args), lambda: thinwalls.find_blends(body.shape, *args))
+
+    def find(self):
+        """Seleziona le facce da togliere, così si possono escludere con Ctrl + clic."""
+        bodies = self._bodies()
+        self._scope = [b.id for b in bodies]
+        found = [(b, *self._blends(b)) for b in bodies]
+        self._shown = True
+        self.win.selection.set([Ref(b.id, FACE, i) for b, f, w in found for i in f + w])
+        n, m = sum(len(f) for _, f, _ in found), sum(len(w) for _, _, w in found)
+        self.say(f"Trovate {n} facce di raccordi e {m} di cordoni. Con Ctrl + clic escludi quelle da tenere."
+                 if n + m else "Nessun raccordo o cordone sotto queste soglie.")
+        self.update_preview()
+
+    def apply(self):
+        """Sostituisce ogni solido con un componente che contiene i suoi elementi."""
+        doc, bodies = self.win.doc, self._bodies()
+        picked = self.win.selection.of(FACE) if self._shown else None
+        made, failed, count = [], [], {"tolte": 0, "rimaste": 0}
+        before = sum(query.volume(b.shape) for b in bodies)
+
+        def run():
+            """Un corpo alla volta: un fallimento non blocca gli altri."""
+            for b in bodies:
+                faces = [i for part in self._blends(b) for i in part] if picked is None \
+                    else [r.index for r in picked if r.body == b.id]
+                try:
+                    parts, removed, left = ops.decompose(b.shape, faces, self.divide.isChecked())
+                except ops.OpError:
+                    failed.append(b.name)
+                    made.append(b)
+                    continue
+                count["tolte"] += removed
+                count["rimaste"] += left
+                if len(parts) == 1:
+                    b.shape = parts[0]
+                    made.append(b)
+                    continue
+                parent, folder = doc.parent(b.id), Component(b.name)
+                # Colori diversi: gli elementi si devono distinguere a colpo d'occhio.
+                made.extend(doc.add_body(s, f"{b.name}.{k + 1}", folder, color=PALETTE[k % len(PALETTE)],
+                                         material=b.material) for k, s in enumerate(parts))
+                parent.children[[c.id for c in parent.children].index(b.id)] = folder
+            if len(failed) == len(bodies):
+                raise ops.OpError("Scomponi: OCCT non riesce a dividere questi solidi.")
+        if not bodies or not self.modify("Scomponi", run):
+            return
+        after = sum(query.volume(b.shape) for b in made)
+        self._shown, self._scope = False, []
+        # Gli elementi restano selezionati: Superficie media lavora subito su di loro.
+        self.win.selection.set([Ref(b.id, BODY) for b in made])
+        text = (f"Da {len(bodies)} a {len(made)} corpi. Facce di raccordi e cordoni tolte: {count['tolte']}. "
+                f"Volume: {100 * (after / before - 1):+.2f}%.")
+        if count["rimaste"]:
+            text += f"\nFacce non eliminate: {count['rimaste']}. Lì gli elementi possono essere rimasti uniti."
+        if failed:
+            text += f"\nNon riusciti: {', '.join(failed)}."
+        self.say(text, bool(count["rimaste"] or failed))
+        self.win.status(text.replace("\n", " "))
+
+
 class MidsurfaceTool(Tool):
     """Superficie media: da un solido sottile alle superfici per elementi shell.
 
@@ -1000,6 +1099,8 @@ class MidsurfaceTool(Tool):
         self.form.addRow(self.swap)
         self.extend = self.check("Estendi fino alle superfici vicine", True)
         self.trim = self.check("Taglia e collega agli incroci", True)
+        self.joined = self.check("Collega anche i corpi a contatto", True)
+        self.joined.setToolTip("Le superfici proseguono da un corpo all'altro, come tra anima e ali di una trave saldata")
         self.group = self.check("Raggruppa in un componente", True)
         self.hide = self.check("Nascondi i solidi di partenza", True)
         self.tol = self.number("Tolleranza spessore", 0.01, 0.0001, 10, 0.01, decimals=4)
@@ -1155,36 +1256,51 @@ class MidsurfaceTool(Tool):
         made, failed, loose, share = [], [], [], [0.0, 0.0]
 
         def run():
-            """Estrae le superfici corpo per corpo."""
+            """Estrae le superfici, insieme per i corpi che si toccano."""
+            args = self.position.currentData(), self.extend.isChecked(), self.trim.isChecked()
+            groups = ops.touching_groups([b.shape for b, _ in jobs]) if self.joined.isChecked() \
+                else [[k] for k in range(len(jobs))]
             folders = {}
-            for b, pairs in jobs:
+            while groups:
+                group = [jobs[k] for k in groups[0]]
                 try:
-                    sheets = ops.midsurface(b.shape, pairs, self.position.currentData(),
-                                            self.extend.isChecked(), self.trim.isChecked())
+                    sheets = ops.midsurface([(b.shape, pairs) for b, pairs in group], *args)
                 except ops.OpError as e:
-                    failed.append((b.name, str(e)))
+                    if len(group) > 1:      # si riprova un corpo alla volta, senza collegamenti
+                        groups[:1] = [[k] for k in groups[0]]
+                        continue
+                    failed.append((group[0][0].name, str(e)))
+                    groups.pop(0)
                     continue
-                parent = doc.parent(b.id)
-                if self.group.isChecked():
-                    if parent.id not in folders:
-                        folders[parent.id] = Component("Superfici medie")
-                        parent.children.append(folders[parent.id])
-                    parent = folders[parent.id]
-                for s in sheets:
-                    # Lo spessore sta anche nel nome: lo STEP non ha altro posto per conservarlo.
-                    name = f"{b.name} {s.thickness:.4g} mm"
-                    if any(n.name == name for n in doc.root.walk()):
-                        name = doc.unique_name(name + " - ")
-                    made.append(doc.add_body(s.shape, name, parent, color=b.color, material=b.material,
-                                             thickness=s.thickness))
-                    share[0] += s.area * s.thickness
-                share[1] += query.volume(b.shape)
+                groups.pop(0)
                 if ms.disconnected(sheets) > 1:
-                    loose.append(b.name)
-                if self.hide.isChecked():
-                    b.visible = False
+                    loose.append(", ".join(b.name for b, _ in group[:3]) + (" e altri" if len(group) > 3 else ""))
+                for k, (b, _) in enumerate(group):
+                    store(b, [s for s in sheets if s.source == k], folders)
             if not made:
                 raise ops.OpError(failed[0][1])
+
+        def store(b, sheets, folders):
+            """Aggiunge all'albero le superfici ricavate dal corpo `b`."""
+            if not sheets:
+                return
+            parent = doc.parent(b.id)
+            if self.group.isChecked():
+                if parent.id not in folders:
+                    folders[parent.id] = Component("Superfici medie")
+                    parent.children.append(folders[parent.id])
+                parent = folders[parent.id]
+            for s in sheets:
+                # Lo spessore sta anche nel nome: lo STEP non ha altro posto per conservarlo.
+                name = f"{b.name} {s.thickness:.4g} mm"
+                if any(n.name == name for n in doc.root.walk()):
+                    name = doc.unique_name(name + " - ")
+                made.append(doc.add_body(s.shape, name, parent, color=b.color, material=b.material,
+                                         thickness=s.thickness))
+                share[0] += s.area * s.thickness
+            share[1] += query.volume(b.shape)
+            if self.hide.isChecked():
+                b.visible = False
         if not jobs or not self.modify("Superficie media", run):
             return
         self.pairs, self._shapes, self._scope = {}, {}, []
@@ -1201,4 +1317,4 @@ class MidsurfaceTool(Tool):
 
 TOOLS = [SelectTool, PullTool, MoveTool, FillTool, CombineTool, SplitTool, ShellTool, MirrorTool,
          PatternTool, SectionTool, MeasureTool, BoxTool, CylinderTool, ConeTool, SphereTool,
-         SimplifyTool, SmallFacesTool, MidsurfaceTool]
+         SimplifyTool, SmallFacesTool, DecomposeTool, MidsurfaceTool]

@@ -214,6 +214,30 @@ def test_midsurface_tool(window):
     assert [b.name for b in window.doc.bodies()] == ["T"] and window.doc.bodies()[0].visible
 
 
+def test_decompose_tool(window):
+    """Scomponi, poi Superficie media sugli elementi: tutto collegato, con annulla."""
+    from make_beam import make_ipe
+    doc = Document()
+    doc.add_body(make_ipe(), "IPE")
+    window._load(doc)
+    window.set_tool("decompose")
+    window.tool.find()
+    assert len(window.selection) == 4               # i raccordi tra anima e ali
+    window.tool.apply()
+    assert [b.name for b in window.doc.bodies()] == ["IPE.1", "IPE.2", "IPE.3"]
+    assert sum(query.volume(b.shape) for b in window.doc.bodies()) == pytest.approx(600 * (183 * 5.6 + 1700))
+    window.set_tool("midsurface")
+    window.tool.find()
+    window.tool.apply()
+    made = [b for b in window.doc.bodies() if b.thickness]
+    assert sorted(b.thickness for b in made) == [5.6, 8.5, 8.5]
+    assert sum(query.area(b.shape) for b in made) == pytest.approx(600 * (191.5 + 200))
+    assert "collegate" not in window.tool.message.text()
+    window.actions_["undo"].trigger()
+    window.actions_["undo"].trigger()
+    assert [b.name for b in window.doc.bodies()] == ["IPE"]
+
+
 def test_views(window, box):
     """Vista standard, vista salvata e ritorno alla precedente."""
     v = window.view

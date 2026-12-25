@@ -23,8 +23,8 @@ from OCP.TopTools import TopTools_ListOfShape
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
-from .. import defeature, midsurface as ms
-from ..assembly import solids
+from .. import defeature, midsurface as ms, thinwalls
+from ..assembly import solids, touching_pairs
 from ..recognize import Feature, tangent_edges
 from ..topo import Adjacency
 from . import query
@@ -313,10 +313,46 @@ def remove_small_faces(shape, face_indices) -> tuple[TopoDS_Shape, int, list[int
     return _finish(out, "Facce piccole"), total - len(rest), rest
 
 
-def midsurface(shape, pairs, position: str, extend: bool, trim: bool) -> list[ms.Sheet]:
-    """Superfici medie di un solido (vedi femsimp.midsurface.extract)."""
+def touching_groups(shapes) -> list[list[int]]:
+    """Raggruppa le shape collegate da contatti: elenchi di posizioni in `shapes`."""
+    items = [(k, s) for k, shape in enumerate(shapes) for s in solids(shape)]
+    root = list(range(len(shapes)))
+    if len(items) > 1:
+        from .files import compound
+        for i, j in touching_pairs(compound([s for _, s in items])):
+            a, b = root[items[i][0]], root[items[j][0]]
+            root = [a if r == b else r for r in root]
+    return [[k for k, r in enumerate(root) if r == g] for g in dict.fromkeys(root)]
+
+
+def decompose(shape, face_indices, do_split: bool = True) -> tuple[list[TopoDS_Shape], int, int]:
+    """Pulisce un solido e lo divide nei suoi elementi (vedi femsimp.thinwalls).
+
+    `face_indices` sono i raccordi e i cordoni da togliere. Restituisce
+    (elementi, facce tolte, facce rimaste). Se la pulizia non riesce si divide
+    comunque: senza raccordi in mezzo il risultato è lo stesso.
+    """
+    removed, left = 0, len(face_indices)
+    if face_indices:
+        try:
+            shape, removed, rest = remove_small_faces(shape, face_indices)
+            left = len(rest)
+        except OpError:
+            pass
+    if not do_split:
+        return [shape], removed, left
     try:
-        return ms.extract(shape, pairs, position, extend, trim)
+        return thinwalls.split(shape), removed, left
+    except thinwalls.SplitError as e:
+        raise OpError(str(e)) from e
+    except Exception as e:           # Standard_Failure di OCCT
+        raise OpError("Scomponi: operazione non riuscita su questo corpo.") from e
+
+
+def midsurface(parts, position: str, extend: bool, trim: bool) -> list[ms.Sheet]:
+    """Superfici medie di uno o più solidi: `parts` è [(shape, coppie)]."""
+    try:
+        return ms.extract_many(parts, position, extend, trim)
     except ms.MidsurfaceError as e:
         raise OpError(str(e)) from e
     except Exception as e:           # Standard_Failure di OCCT

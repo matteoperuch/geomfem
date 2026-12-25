@@ -26,7 +26,7 @@ python -m femsimp.gui examples/assieme.step
 | Gruppi e Viste | selezioni con nome; viste standard, viste salvate, precedente e successiva |
 | Opzioni | parametri dello strumento attivo, ripetuti come icone accanto alla vista |
 | Proprietà | nome, colore, opacità, materiale, volume, massa, ingombro, dati di facce e spigoli |
-| Strumenti | Tira, Sposta, Riempi, Combina, Dividi, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, Facce piccole, Superficie media (top, middle, bottom), primitive |
+| Strumenti | Tira, Sposta, Riempi, Combina, Dividi, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, Facce piccole, Scomponi (profili e travi saldate), Superficie media (top, middle, bottom), primitive |
 | File | apre STEP, BREP e `.femcad`; il formato `.femcad` conserva anche gruppi e viste |
 
 I pulsanti col bordo tratteggiato sono segnaposto: schizzo, Proietta, Interferenze, Facce mancanti, Cuci, Spigoli piccoli, Imprint, Volume fluido.
@@ -44,9 +44,11 @@ I test della finestra richiedono uno schermo; su Linux senza schermo: `xvfb-run 
 | `avvia_cad.bat` | avvio dell'interfaccia su Windows |
 | `examples/make_assembly.py` | genera l'assieme di prova `assieme.step` |
 | `examples/make_thin.py` | genera la lamiera nervata `lamiera.step`, per Superficie media |
+| `examples/make_beam.py` | genera la trave saldata `trave.step`, per Scomponi |
 | `examples/make_sample.py` | genera il pezzo di prova `bracket.step` |
 | `tests/test_pipeline.py` | test della pipeline |
 | `tests/test_midsurface.py` | test delle superfici medie, con le aree attese |
+| `tests/test_thinwalls.py` | test della scomposizione, con i volumi attesi |
 | `tests/test_gui_core.py` | test del modello dati e delle operazioni dell'interfaccia |
 | `tests/test_gui_window.py` | test della finestra con mouse simulato |
 | `CLAUDE.md` | regole di lavoro sul progetto |

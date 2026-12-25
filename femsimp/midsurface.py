@@ -27,6 +27,7 @@ from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_BuilderAlgo, BRepAlgoAPI_Common, BRepAlgoAPI_Cut,
                              BRepAlgoAPI_Fuse)
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                 BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Transform)
 from OCP.BRepCheck import BRepCheck_Analyzer
@@ -36,8 +37,9 @@ from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFill import BRepFill
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism
 from OCP.BRepTools import BRepTools
+from OCP.Bnd import Bnd_OBB
 from OCP.GProp import GProp_GProps
 from OCP.GeomAPI import GeomAPI_IntCS
 from OCP.Geom import Geom_Line
@@ -47,7 +49,7 @@ from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 from OCP.TopTools import TopTools_ListOfShape
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape, TopoDS_Shell
-from OCP.gp import gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax2, gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 
 from .recognize import face_center_uv, face_normal, normal_at_point
 from .topo import Adjacency, faces
@@ -90,6 +92,7 @@ class Sheet:
     shape: TopoDS_Shape
     thickness: float
     area: float
+    source: int = 0     # posizione del solido di partenza nell'elenco passato a extract_many
 
 
 # ======================================================================
@@ -368,7 +371,8 @@ def _offset(face, depth: float) -> list:
 class _Wall:
     """Parete: coppie dello stesso spessore collegate da una faccia comune."""
 
-    def __init__(self, adj: Adjacency, pairs: list[Pair], position: float):
+    def __init__(self, adj: Adjacency, pairs: list[Pair], position: float, source: int = 0):
+        self.source = source
         self.t = pairs[0].thickness
         self.tops = sorted({p.top for p in pairs})
         self.bottoms = sorted({p.bottom for p in pairs})
@@ -408,28 +412,62 @@ class _Wall:
                                           (self.bottoms, self.lower, "tops", self.t - self.depth)):
             taken = []
             for w in walls:
-                if w is self:
+                if w is self or w.source != self.source:
                     continue
                 # Un'altra parete sulla stessa faccia: si porta la sua faccia opposta a questa quota.
                 for own, other in ((w.tops, w.bottoms), (w.bottoms, w.tops)):
                     if set(own) & set(mine) and w.analytic and self.analytic:
                         taken += [f for i in other for f in _offset(self.adj.face(i), w.t - inward)]
-            parts += _boolean(BRepAlgoAPI_Cut, layer, taken) if layer else []
+            parts += self._within(_boolean(BRepAlgoAPI_Cut, layer, taken), max(w.t for w in walls)) if layer else []
         self.region = _merge(parts)
+
+    def _within(self, items: list, max_t: float) -> list:
+        """Limita le parti con una faccia sola all'ingombro della parete.
+
+        Se il bordo di una piastra che attraversa l'ala è a filo con l'ala, le
+        due facce sono una sola a forma di croce: i bracci appartengono alla
+        piastra e non vanno presi. Una sporgenza breve invece è l'angolo tra due
+        pareti, e resta.
+        """
+        if self.kind != GeomAbs_Plane or sum(map(_area, items)) - sum(map(_area, self.core)) < EPS:
+            return items
+        out = list(self.core)
+        for f in _boolean(BRepAlgoAPI_Cut, items, self.core):
+            if _area(f) < EPS:
+                continue
+            if sum(map(_area, _boolean(BRepAlgoAPI_Cut, [f], [self._box(1.5 * max_t)]))) > EPS:
+                out += _boolean(BRepAlgoAPI_Common, [f], [self._box(0.0)])
+            else:
+                out.append(f)
+        return out
+
+    def _box(self, margin: float):
+        """Ingombro orientato della zona a due facce, allargato di `margin`."""
+        b = Bnd_OBB()
+        BRepBndLib.AddOBB_s(_compound(self.core), b, False, True, False)
+        size = [b.XHSize() + margin, b.YHSize() + margin, b.ZHSize() + margin]
+        thin = size.index(min(size))
+        size[thin] += self.t        # la zona è piatta: serve un volume
+        x, y, z = (gp_Vec(d) for d in (b.XDirection(), b.YDirection(), b.ZDirection()))
+        o = gp_Pnt(b.Center())
+        for d, h in zip((x, y, z), size):
+            o.Translate(d.Multiplied(-h))
+        ax = gp_Ax2(o, gp_Dir(z), gp_Dir(x))
+        return BRepPrimAPI_MakeBox(ax, *(2 * h for h in size)).Solid()
 
     def surface(self):
         """Superficie geometrica, senza bordi."""
         return BRep_Tool.Surface_s(self.region[0])
 
 
-def _walls(adj: Adjacency, pairs: list[Pair], position: float) -> list[_Wall]:
+def _walls(adj: Adjacency, pairs: list[Pair], position: float, source: int = 0) -> list[_Wall]:
     """Raggruppa in pareti le coppie che hanno una faccia in comune e lo stesso spessore."""
     groups: list[list[Pair]] = []
     for p in pairs:
         same = [g for g in groups if any(abs(q.thickness - p.thickness) < EPS and
                                          (q.top == p.top or q.bottom == p.bottom) for q in g)]
         groups = [g for g in groups if g not in same] + [[q for g in same for q in g] + [p]]
-    return [_Wall(adj, g, position) for g in groups]
+    return [_Wall(adj, g, position, source) for g in groups]
 
 
 def _distance(p: gp_Pnt, items: list) -> float:
@@ -453,15 +491,42 @@ def _outward(face, p: gp_Pnt, tangent: gp_Vec, step: float) -> gp_Vec | None:
     return c.Reversed() if inside[0] else c
 
 
-def _reaches(wall: _Wall, walls, shape, max_t: float) -> list[tuple]:
+class Material:
+    """Materiale di uno o più solidi: dice dove c'è e dove finisce.
+
+    Con più solidi l'interfaccia tra due corpi a contatto non conta come fine:
+    una nervatura saldata su una piastra prosegue dentro la piastra.
+    """
+
+    def __init__(self, shapes):
+        self._solids = [BRepClass3d_SolidClassifier(s) for s in shapes]
+        self._ray = IntCurvesFace_ShapeIntersector()
+        self._ray.Load(_compound(shapes), 1e-7)
+
+    def inside(self, p: gp_Pnt) -> bool:
+        """True se il punto è strettamente dentro uno dei solidi."""
+        for c in self._solids:
+            c.Perform(p, 1e-7)
+            if c.State() == TopAbs_IN:
+                return True
+        return False
+
+    def leave(self, p: gp_Pnt, d: gp_Vec, start: float) -> float:
+        """Distanza a cui la semiretta da `p` esce dal materiale, 0 se non esce."""
+        self._ray.Perform(gp_Lin(p, gp_Dir(d)), start, 1e9)
+        for t in sorted(self._ray.WParameter(i) for i in range(1, self._ray.NbPnt() + 1)):
+            if not self.inside(p.Translated(d.Multiplied(t + 10 * EPS))):
+                return t
+        return 0.0
+
+
+def _reaches(wall: _Wall, walls, material: Material, max_t: float) -> list[tuple]:
     """Bordi della parete da estendere: [(spigolo, direzione, lunghezza)].
 
     Un bordo va esteso se subito oltre c'è ancora materiale e se, proseguendo
     dentro il solido, si incontra la superficie di un'altra parete.
     """
     out, step = [], 0.02 * wall.t
-    solid, ray = BRepClass3d_SolidClassifier(shape), IntCurvesFace_ShapeIntersector()
-    ray.Load(shape, 1e-7)
     others = [w for w in walls if w is not wall]
     adj = Adjacency(_compound(wall.region))
     for f in wall.region:
@@ -477,15 +542,12 @@ def _reaches(wall: _Wall, walls, shape, max_t: float) -> list[tuple]:
                 d = _outward(f, p, tan, step)
                 if d is None:
                     continue
-                solid.Perform(p.Translated(d.Multiplied(step)), 1e-7)
-                if solid.State() != TopAbs_IN:
+                if not material.inside(p.Translated(d.Multiplied(step))):
                     continue
                 # Già a contatto con un'altra parete, per esempio la piega di una lamiera.
                 if any(_distance(p, w.region) < 10 * EPS for w in others):
                     continue
-                ray.Perform(gp_Lin(p, gp_Dir(d)), step, 1e9)
-                leave = min((ray.WParameter(i) for i in range(1, ray.NbPnt() + 1)), default=0.0)
-                best = None
+                leave, best = material.leave(p, d, step), None
                 for w in others:
                     x = GeomAPI_IntCS(Geom_Line(p, gp_Dir(d)), w.surface())
                     for i in range(1, (x.NbPoints() if x.IsDone() else 0) + 1):
@@ -515,20 +577,21 @@ def _straight(c: BRepAdaptor_Curve) -> bool:
     return all(line.Distance(c.Value(a + (b - a) * k)) < EPS for k in (0.25, 0.5, 0.75))
 
 
-def _strip(wall: _Wall, f, e, d: gp_Vec, reach: float, corners: dict) -> list:
-    """Striscia che prolunga la parete oltre lo spigolo `e`, sulla stessa superficie.
+def _strip(kind, f, e, d: gp_Vec, reach: float, corners: dict) -> list:
+    """Striscia che prolunga la faccia `f`, di tipo `kind`, oltre lo spigolo `e`, sulla stessa superficie.
 
     `corners` elenca, per ogni vertice, le lunghezze degli spigoli estesi che lo toccano. Dove sono due la
     striscia si allunga anche di lato, altrimenti nell'angolo resterebbe un vuoto.
+    Non serve negli angoli rientranti: lì le due strisce si incontrano da sole.
     """
     c = BRepAdaptor_Curve(e)
-    if wall.kind == GeomAbs_Plane:
+    if kind == GeomAbs_Plane:
         if _straight(c):
             ends = [c.Value(c.FirstParameter()), c.Value(c.LastParameter())]
             along = gp_Vec(*ends).Normalized()
             for i, sign in ((0, -1), (1, 1)):
-                extra = [r for k, r in corners.get(_spot(c.Value(c.LastParameter() if i else c.FirstParameter())), [])
-                         if not k.IsSame(e)]
+                extra = [r for k, to, r in corners.get(_spot(c.Value(c.LastParameter() if i else c.FirstParameter())), [])
+                         if not k.IsSame(e) and to.Dot(along) * sign > 0.1]
                 if extra:
                     ends[i] = ends[i].Translated(along.Multiplied(sign * max(extra)))
             e = BRepBuilderAPI_MakeEdge(*ends).Edge()
@@ -543,7 +606,7 @@ def _strip(wall: _Wall, f, e, d: gp_Vec, reach: float, corners: dict) -> list:
             far = TopoDS.Edge_s(BRepBuilderAPI_Transform(e, t, True).Shape())
             return [BRepFill.Face_s(e, far)]
         return faces(BRepPrimAPI_MakePrism(e, d.Multiplied(reach)).Shape())
-    if wall.kind == GeomAbs_Cylinder:
+    if kind == GeomAbs_Cylinder:
         # Rettangolo nel piano dei parametri (u angolo, v quota): resta un vero
         # cilindro, che poi si unisce alla parete.
         cyl, flat = BRepAdaptor_Surface(f).Cylinder(), BRepAdaptor_Curve2d(e, f)
@@ -567,20 +630,20 @@ def _spot(p: gp_Pnt) -> tuple:
     return tuple(round(x, 3) + 0.0 for x in (p.X(), p.Y(), p.Z()))
 
 
-def _extend(walls: list[_Wall], shape) -> None:
+def _extend(walls: list[_Wall], material: Material) -> None:
     """Prolunga ogni parete fino a quelle vicine."""
     max_t = max(w.t for w in walls)
     # Prima si misura tutto, poi si modifica: l'ordine delle pareti non deve contare.
-    plans = [_reaches(w, walls, shape, max_t) for w in walls]
+    plans = [_reaches(w, walls, material, max_t) for w in walls]
     for w, plan in zip(walls, plans):
         corners: dict[tuple, list] = {}
-        for _, e, _, reach in plan:
+        for _, e, d, reach in plan:
             c = BRepAdaptor_Curve(e)
             for u in (c.FirstParameter(), c.LastParameter()):
-                corners.setdefault(_spot(c.Value(u)), []).append((e, reach))
+                corners.setdefault(_spot(c.Value(u)), []).append((e, d, reach))
         strips = []
         for f, e, d, reach in plan:
-            for s in _strip(w, f, e, d, reach, corners):
+            for s in _strip(w.kind, f, e, d, reach, corners):
                 # Stesso verso della parete, altrimenti le facce non si uniscono.
                 u, v, _ = face_center_uv(s)
                 p, n = face_normal(s, u, v)
@@ -589,17 +652,21 @@ def _extend(walls: list[_Wall], shape) -> None:
             w.region = _merge(w.region + strips)
 
 
-def _trim(walls: list[_Wall]) -> list[tuple]:
-    """Taglia le pareti dove si incrociano: [(faccia, spessore)].
+def _trim(walls: list[_Wall], stub: float = 0.0) -> list[tuple]:
+    """Taglia le pareti dove si incrociano: [(faccia, parete)].
 
     Tutte le facce vengono divise insieme, così quelle vicine condividono gli
     spigoli e la mesh risulta collegata. Poi si tolgono i monconi, cioè i pezzi
     che sporgono oltre l'incrocio: hanno un bordo libero e stanno dove le due
     facce del solido non si fronteggiano.
+
+    `stub` serve quando le pareti sono corpi separati. Nell'angolo tra due
+    piastre una delle due è completa fino in fondo, quindi il suo moncone ha
+    entrambe le facce: si riconosce perché è largo al massimo `stub`.
     """
     args = [(w, f) for w in walls for f in w.region]
     if len(args) < 2:
-        return [(f, w.t) for w, f in args]
+        return [(f, w) for w, f in args]
     op = BRepAlgoAPI_BuilderAlgo()
     op.SetArguments(_list(f for _, f in args))
     op.SetFuzzyValue(EPS / 10)
@@ -607,17 +674,20 @@ def _trim(walls: list[_Wall]) -> list[tuple]:
     if not op.IsDone():
         raise MidsurfaceError("Superficie media: taglio delle superfici non riuscito.")
     adj = Adjacency(op.Shape())
-    cells: dict[int, list] = {}         # indice -> [faccia, spessore, si fronteggiano]
+    cells: dict[int, list] = {}         # indice -> [faccia, parete, da tenere]
     for w, f in args:
-        for c in map(TopoDS.Face_s, list(op.Modified(f)) or [f]):
+        pieces = [TopoDS.Face_s(c) for c in op.Modified(f)] or [f]
+        for c in pieces:
             k = adj.index(c)
             solid = sum(map(_area, _boolean(BRepAlgoAPI_Common, [c], w.core))) > 1e-4 * _area(c)
+            if len(pieces) > 1 and stub and _width(c) <= stub:
+                solid = False
             # Due pareti complanari possono avere un pezzo in comune: vale una volta sola.
             if k and (k not in cells or solid and not cells[k][2]):
                 # Il taglio può restituire la faccia rovesciata: si ripristina il verso.
                 p, n = face_normal(c, *_samples(c, 3)[0])
                 same = n.Dot(normal_at_point(f, p)) > 0
-                cells[k] = [c if same else TopoDS.Face_s(c.Reversed()), w.t, solid]
+                cells[k] = [c if same else TopoDS.Face_s(c.Reversed()), w, solid]
     edges = {k: [e for e, s in adj.edges_of(adj.face(k)) if not BRep_Tool.Degenerated_s(s)
                  and not BRep_Tool.IsClosed_s(s, adj.face(k))] for k in cells}
     used = Counter(e for k in cells for e in edges[k])
@@ -626,11 +696,11 @@ def _trim(walls: list[_Wall]) -> list[tuple]:
         for k in loose:
             used.subtract(edges[k])
             del cells[k]
-    return [(f, t) for f, t, _ in cells.values()]
+    return [(f, w) for f, w, _ in cells.values()]
 
 
 def _sheets(cells: list[tuple]) -> list[Sheet]:
-    """Riunisce le facce che si toccano e hanno lo stesso spessore."""
+    """Riunisce le facce che si toccano e hanno lo stesso spessore e lo stesso solido."""
     adj = Adjacency(_compound([f for f, _ in cells]))
     left, out = list(range(len(cells))), []
     where = {adj.index(f): i for i, (f, _) in enumerate(cells)}
@@ -641,7 +711,8 @@ def _sheets(cells: list[tuple]) -> list[Sheet]:
             group.append(i)
             for n in adj.neighbours(adj.index(cells[i][0])):
                 j = where[n]
-                if j in left and abs(cells[j][1] - cells[i][1]) < EPS:
+                a, b = cells[i][1], cells[j][1]
+                if j in left and a.source == b.source and abs(a.t - b.t) < EPS:
                     left.remove(j)
                     front.append(j)
         items = [cells[i][0] for i in sorted(group)]
@@ -650,7 +721,8 @@ def _sheets(cells: list[tuple]) -> list[Sheet]:
         b.MakeShell(shape)
         for f in items:
             b.Add(shape, f)
-        out.append(Sheet(shape, cells[group[0]][1], sum(map(_area, items))))
+        wall = cells[group[0]][1]
+        out.append(Sheet(shape, wall.t, sum(map(_area, items)), wall.source))
     return out
 
 
@@ -684,15 +756,30 @@ def extract(shape: TopoDS_Shape, pairs: list[Pair], position: str = "middle",
     Restituisce una Sheet per ogni insieme collegato di facce dello stesso
     spessore. Solleva MidsurfaceError se una coppia non si può trattare.
     """
-    if not pairs:
+    return extract_many([(shape, pairs)], position, extend, trim)
+
+
+def extract_many(parts: list[tuple], position: str = "middle", extend: bool = True,
+                 trim: bool = True) -> list[Sheet]:
+    """Come `extract`, ma per più solidi a contatto: [(solido, coppie)].
+
+    Le superfici si prolungano anche da un corpo all'altro, per esempio dall'anima
+    di una trave saldata alle ali. `Sheet.source` dice da quale solido viene ognuna.
+    I solidi senza coppie contano comunque come materiale.
+    """
+    walls = [w for k, (shape, pairs) in enumerate(parts) if pairs
+             for w in _walls(Adjacency(shape), pairs, POSITIONS[position], k)]
+    if not walls:
         raise MidsurfaceError("Superficie media: nessuna coppia di facce.")
-    adj = Adjacency(shape)
-    walls = _walls(adj, pairs, POSITIONS[position])
     for w in walls:
         w.cover(walls)
     if extend and len(walls) > 1:
-        _extend(walls, shape)
-    cells = _trim(walls) if trim else [(f, w.t) for w in walls for f in w.region]
+        _extend(walls, Material([shape for shape, _ in parts]))
+    stub = 0.0
+    if len({w.source for w in walls}) > 1:
+        # Il moncone arriva dalla quota scelta al bordo: metà spessore, o tutto.
+        stub = 1.01 * max(w.t for w in walls) * max(POSITIONS[position], 1 - POSITIONS[position])
+    cells = _trim(walls, stub) if trim else [(f, w) for w in walls for f in w.region]
     out = _sheets(cells)
     if not out or not all(BRepCheck_Analyzer(f).IsValid() for s in out for f in faces(s.shape)):
         raise MidsurfaceError("Superficie media: le superfici ottenute non sono valide.")
