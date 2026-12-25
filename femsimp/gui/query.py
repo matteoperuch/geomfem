@@ -20,6 +20,7 @@ from OCP.GeomAbs import (GeomAbs_BSplineSurface, GeomAbs_BezierSurface, GeomAbs_
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Dir, gp_Pnt
 
+from ..assembly import solids
 from ..recognize import face_center_uv, face_normal, is_concave_cylinder
 from .document import BODY, EDGE, FACE, VERTEX
 
@@ -86,6 +87,11 @@ def centroid(shape: TopoDS_Shape) -> gp_Pnt:
     p = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, p)
     return p.CentreOfMass()
+
+
+def is_surface(shape: TopoDS_Shape) -> bool:
+    """True se la shape è fatta di sole superfici, senza solidi."""
+    return not solids(shape)
 
 
 def is_valid(shape: TopoDS_Shape) -> bool:
@@ -189,8 +195,11 @@ def measure(kind_a: str, a, kind_b: str, b) -> dict:
             "angle": angle}
 
 
-def properties(kind: str, shape, material: str = "Acciaio") -> list[tuple[str, list]]:
-    """Proprietà geometriche raggruppate per categoria: [(categoria, [(nome, testo)])]."""
+def properties(kind: str, shape, material: str = "Acciaio", thickness: float = 0.0) -> list[tuple[str, list]]:
+    """Proprietà geometriche raggruppate per categoria: [(categoria, [(nome, testo)])].
+
+    `thickness` serve solo ai corpi superficie, per calcolarne la massa.
+    """
     f = lambda x: f"{x:.6g}"
     p = lambda q: f"{q.X():.4g}; {q.Y():.4g}; {q.Z():.4g}"
     if kind == FACE:
@@ -215,10 +224,19 @@ def properties(kind: str, shape, material: str = "Acciaio") -> list[tuple[str, l
         return [("Spigolo", rows)]
     if kind == VERTEX:
         return [("Vertice", [("Posizione", p(BRep_Tool.Pnt_s(shape)))])]
-    v, b = volume(shape), bbox(shape)
-    mass = [("Volume", f(v) + " mm³"), ("Area", f(area(shape)) + " mm²"),
-            ("Massa", f(v * 1e-9 * MATERIALS.get(material, 0)) + " kg"),
-            ("Baricentro", p(centroid(shape)))]
+    b = bbox(shape)
+    if is_surface(shape):
+        # Il volume di una superficie aperta non ha senso: conta area per spessore.
+        a = area(shape)
+        mass = [("Area", f(a) + " mm²")]
+        if thickness:
+            mass += [("Volume", f(a * thickness) + " mm³"),
+                     ("Massa", f(a * thickness * 1e-9 * MATERIALS.get(material, 0)) + " kg")]
+    else:
+        v = volume(shape)
+        mass = [("Volume", f(v) + " mm³"), ("Area", f(area(shape)) + " mm²"),
+                ("Massa", f(v * 1e-9 * MATERIALS.get(material, 0)) + " kg"),
+                ("Baricentro", p(centroid(shape)))]
     size = [("Dimensioni", f"{b[3]-b[0]:.5g} × {b[4]-b[1]:.5g} × {b[5]-b[2]:.5g} mm")] if b else []
     return [("Proprietà di massa", mass), ("Ingombro", size),
             ("Controllo", [("Geometria valida", "Sì" if is_valid(shape) else "No")])]

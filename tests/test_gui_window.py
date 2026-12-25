@@ -187,6 +187,33 @@ def test_small_faces_tool(window):
     assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(16000.05)
 
 
+def test_midsurface_tool(window):
+    """Superficie media: clic su una faccia, creazione, annulla."""
+    doc = Document()
+    solid = doc.add_body(ops.combine(ops.box(100, 60, 6), [ops.box(4, 60, 40)], "unite"), "T")
+    window._load(doc)
+    window.view.set_standard("Isometrica")
+    QApplication.processEvents()
+    window.set_tool("midsurface")
+    t = window.tool
+    _click(window, *_pixel(window, 30, 0, 6))
+    assert t.list.count() == 1                      # le due metà della piastra, stesso spessore
+    assert sum(v[1] for v in t.pairs[solid.id].values()) == 2
+    _click(window, *_pixel(window, 30, 0, 6))       # secondo clic: esclude la coppia
+    assert sum(v[1] for v in t.pairs[solid.id].values()) == 1
+    t.find()
+    assert t.list.count() == 2
+    t.apply()
+    made = [b for b in window.doc.bodies() if b.thickness]
+    assert sorted(b.name for b in made) == ["T 4 mm", "T 6 mm"]
+    assert sum(query.area(b.shape) for b in made) == pytest.approx(100 * 60 + 37 * 60)
+    assert not window.doc.body(solid.id).visible
+    window.heal()                                   # non deve fallire per le superfici
+    window.actions_["undo"].trigger()
+    window.actions_["undo"].trigger()
+    assert [b.name for b in window.doc.bodies()] == ["T"] and window.doc.bodies()[0].visible
+
+
 def test_views(window, box):
     """Vista standard, vista salvata e ritorno alla precedente."""
     v = window.view

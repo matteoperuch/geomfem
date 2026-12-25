@@ -9,6 +9,8 @@ SELECT = (1.0, 0.55, 0.0)   # arancio: geometria selezionata nella vista
 HOVER = (0.10, 0.60, 0.95)  # azzurro: geometria sotto il cursore
 PREVIEW = (0.20, 0.65, 0.35)      # verde: anteprima che aggiunge materiale
 PREVIEW_CUT = (0.85, 0.25, 0.20)  # rosso: anteprima che toglie materiale
+SIDE_TOP = (0.10, 0.80, 0.85)      # ciano: lato superiore di una parete (come in SpaceClaim)
+SIDE_BOTTOM = (0.20, 0.70, 0.25)   # verde: lato inferiore
 VIEW_TOP = (0.80, 0.86, 0.92)     # sfondo della vista, in alto
 VIEW_BOTTOM = (0.97, 0.98, 0.99)  # sfondo della vista, in basso
 

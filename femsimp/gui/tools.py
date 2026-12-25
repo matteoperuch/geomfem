@@ -28,8 +28,10 @@ from OCP.AIS import (AIS_Manipulator, AIS_ManipulatorObjectSequence, AIS_MM_Rota
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Ax1, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
+from .. import midsurface as ms
 from . import ops, power, query, theme
-from .document import BODY, EDGE, FACE, Ref
+from .document import BODY, EDGE, FACE, Component, Ref
+from .files import compound
 from .icons import icon
 
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
@@ -965,6 +967,238 @@ class SmallFacesTool(Tool):
             self.say(msg, bool(left))
 
 
+class MidsurfaceTool(Tool):
+    """Superficie media: da un solido sottile alle superfici per elementi shell.
+
+    Come in SpaceClaim: le coppie di facce si trovano per intervallo di spessore
+    o cliccando una faccia; il lato superiore è ciano, quello inferiore verde.
+    """
+    key, title, apply_text = "midsurface", "Superficie media", "Crea superfici"
+    hint = "Trova coppie, oppure clic su una faccia. Un altro clic sulla stessa faccia esclude la coppia."
+
+    def build(self):
+        """Posizione, ricerca, elenco degli spessori trovati e opzioni."""
+        self.position = self.choice("Posizione", [
+            ("Superiore (top)", "top", "side_top"), ("Media (middle)", "middle", "side_middle"),
+            ("Inferiore (bottom)", "bottom", "side_bottom")], guide=True)
+        # Senza segnali: durante la costruzione la finestra non ha ancora uno strumento attivo.
+        self.position.blockSignals(True)
+        self.position.setCurrentIndex(1)
+        self.position.blockSignals(False)
+        self.low = self.number("Spessore minimo", 0.0, 0, 1e6)
+        self.high = self.number("Spessore massimo", 10.0, 0, 1e6)
+        find = QPushButton("Trova coppie")
+        find.clicked.connect(self.find)
+        self.form.addRow(find)
+        self.list = QListWidget(toolTip="Casella: usa o escludi questo spessore. Clic: inquadra le facce")
+        self.list.setFixedHeight(80)
+        self.list.itemChanged.connect(self._checked)
+        self.list.itemClicked.connect(self._show)
+        self.form.addRow(self.list)
+        self.swap = QPushButton("Inverti lati", toolTip="Scambia superiore e inferiore: sulla riga scelta, o su tutte")
+        self.swap.clicked.connect(self.swap_sides)
+        self.form.addRow(self.swap)
+        self.extend = self.check("Estendi fino alle superfici vicine", True)
+        self.trim = self.check("Taglia e collega agli incroci", True)
+        self.group = self.check("Raggruppa in un componente", True)
+        self.hide = self.check("Nascondi i solidi di partenza", True)
+        self.tol = self.number("Tolleranza spessore", 0.01, 0.0001, 10, 0.01, decimals=4)
+        # {id corpo: {chiave della coppia: [coppia, attiva]}}. Ogni corpo conserva
+        # anche la sua shape: se cambia, gli indici delle facce non valgono più.
+        self.pairs: dict[int, dict] = {}
+        self._shapes: dict[int, object] = {}
+        self._scope: list[int] = []
+        self._busy = False
+
+    # ------------------------------------------------------------ coppie
+    def _all(self, body) -> list:
+        """Tutte le coppie di un corpo; il calcolo si ripete solo se cambia la geometria."""
+        tol = self.tol.value()
+        return body.topo.cached(("pairs", tol), lambda: ms.find_pairs(body.shape, tol))
+
+    def _thin(self, body) -> list:
+        """Coppie che formano una parete, con i lati già orientati."""
+        return body.topo.cached(("thin", self.tol.value()), lambda: ms.thin_pairs(body.shape, self._all(body)))
+
+    def _clean(self):
+        """Dimentica le coppie dei corpi spariti o modificati."""
+        for bid in list(self.pairs):
+            b = self.win.doc.body(bid)
+            if b is None or b.shape is not self._shapes[bid]:
+                del self.pairs[bid], self._shapes[bid]
+
+    def _add(self, body, pairs):
+        """Aggiunge coppie attive; quelle già in elenco restano com'erano."""
+        self._shapes[body.id] = body.shape
+        mine = self.pairs.setdefault(body.id, {})
+        for p in pairs:
+            mine.setdefault(p.key, [p, True])
+
+    def find(self):
+        """Cerca le coppie nell'intervallo, nei corpi selezionati o in tutti quelli visibili."""
+        doc, (lo, hi) = self.win.doc, (self.low.value(), self.high.value())
+        ids = self.win.selection.bodies() or [i for i in self._scope if doc.body(i)]
+        bodies = [b for b in (map(doc.body, ids) if ids else doc.bodies())
+                  if doc.is_shown(b.id) and not query.is_surface(b.shape)]
+        self.pairs, self._shapes, outside = {}, {}, []
+        for b in bodies:
+            thin = self._thin(b)
+            good = [p for p in thin if lo - ms.EPS <= p.thickness <= hi + ms.EPS]
+            outside += [p.thickness for p in thin if p not in good]
+            if good:
+                self._add(b, good)
+        self.win.selection.set([])
+        text = f"Coppie trovate: {sum(map(len, self.pairs.values()))}." if self.pairs else \
+            "Nessuna coppia di facce in questo intervallo di spessore."
+        if outside:
+            text += f" Fuori intervallo: {len(outside)}, da {min(outside):.4g} a {max(outside):.4g} mm."
+        self.update_preview()
+        self.say(text, not self.pairs)
+        self.win.status(text)
+
+    def selection_changed(self):
+        """Una faccia cliccata aggiunge le sue coppie, o le esclude se ci sono già."""
+        faces = self.win.selection.of(FACE)
+        if self._busy or self.win.tool is not self or not faces:
+            return
+        self._clean()
+        doc, missing = self.win.doc, 0
+        for r in faces:
+            b = doc.body(r.body)
+            known = [v for k, v in self.pairs.get(r.body, {}).items() if r.index in k]
+            if known:
+                on = not any(v[1] for v in known)
+                for v in known:
+                    v[1] = on
+                continue
+            thin = self._thin(b)
+            hit = [p for p in thin if r.index in p.key]
+            # Coppia tozza: scelta di proposito, vale solo per questa faccia.
+            alone = [] if hit else [p for p in self._all(b) if r.index in p.key]
+            values = [p.thickness for p in hit]
+            self._add(b, alone + [p for p in thin if any(abs(p.thickness - t) < ms.EPS for t in values)])
+            missing += not (hit or alone)
+        # La selezione arancio coprirebbe i colori dei due lati.
+        self._busy = True
+        self.win.selection.set([])
+        self._busy = False
+        self.update_preview()
+        self.say("Questa faccia non ha una faccia opposta a distanza costante." if missing else "", True)
+
+    def _rows(self) -> list:
+        """Coppie raggruppate per corpo e spessore: [(id corpo, spessore, [voci])]."""
+        out: dict = {}
+        for bid, mine in self.pairs.items():
+            for v in mine.values():
+                out.setdefault((bid, round(v[0].thickness, 3)), []).append(v)
+        return [(*k, v) for k, v in sorted(out.items())]
+
+    def _checked(self, item):
+        """Casella di una riga: attiva o esclude tutte le sue coppie."""
+        if not self._busy:
+            for v in self._rows()[self.list.row(item)][2]:
+                v[1] = item.checkState() == Qt.Checked
+            self.update_preview()
+
+    def _show(self, item):
+        """Inquadra le facce di una riga."""
+        bid, _, items = self._rows()[self.list.row(item)]
+        self.win.view.fit_refs([Ref(bid, FACE, i) for v in items for i in v[0].key], margin=0.5)
+
+    def swap_sides(self):
+        """Scambia i lati della riga scelta, o di tutte."""
+        row = self.list.currentRow()
+        for n, (_, _, items) in enumerate(self._rows()):
+            if row in (-1, n):
+                for v in items:
+                    v[0] = v[0].swapped()
+        self.update_preview()
+
+    # --------------------------------------------------------- ciclo di vita
+    def activate(self):
+        """I corpi selezionati adesso sono quelli su cui cercare; una faccia vale come clic."""
+        self.say()
+        self._scope = [r.body for r in self.win.selection.of(BODY)]
+        self.selection_changed()
+        self.update_preview()
+
+    def update_preview(self):
+        """Colora i due lati delle coppie attive e aggiorna l'elenco."""
+        if self.win.tool is not self:
+            return
+        self._clean()
+        doc, tops, bottoms = self.win.doc, [], []
+        row, self._busy = self.list.currentRow(), True
+        self.list.clear()
+        for bid, t, items in self._rows():
+            on = [v[0] for v in items if v[1]]
+            sides = [doc.body(bid).topo.sub(FACE, i) for i in dict.fromkeys(p.top for p in on)]
+            tops += sides
+            bottoms += [doc.body(bid).topo.sub(FACE, i) for i in dict.fromkeys(p.bottom for p in on)]
+            it = QListWidgetItem(f"{doc.body(bid).name}: {t:.4g} mm, coppie {len(on)} di {len(items)}")
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            self.list.addItem(it)
+        self.list.setCurrentRow(row if row < self.list.count() else -1)
+        self._busy = False
+        self.swap.setEnabled(bool(tops))
+        self.button.setEnabled(bool(tops))
+        self.win.view.set_preview([(compound(s), c) for s, c in ((tops, theme.SIDE_TOP), (bottoms, theme.SIDE_BOTTOM)) if s])
+
+    # ----------------------------------------------------------- creazione
+    def apply(self):
+        """Crea un corpo per ogni superficie; un solido non riuscito non blocca gli altri."""
+        self._clean()
+        doc = self.win.doc
+        jobs = [(doc.body(bid), [v[0] for v in mine.values() if v[1]]) for bid, mine in self.pairs.items()]
+        jobs = [(b, pairs) for b, pairs in jobs if pairs]
+        made, failed, loose, share = [], [], [], [0.0, 0.0]
+
+        def run():
+            """Estrae le superfici corpo per corpo."""
+            folders = {}
+            for b, pairs in jobs:
+                try:
+                    sheets = ops.midsurface(b.shape, pairs, self.position.currentData(),
+                                            self.extend.isChecked(), self.trim.isChecked())
+                except ops.OpError as e:
+                    failed.append((b.name, str(e)))
+                    continue
+                parent = doc.parent(b.id)
+                if self.group.isChecked():
+                    if parent.id not in folders:
+                        folders[parent.id] = Component("Superfici medie")
+                        parent.children.append(folders[parent.id])
+                    parent = folders[parent.id]
+                for s in sheets:
+                    # Lo spessore sta anche nel nome: lo STEP non ha altro posto per conservarlo.
+                    name = f"{b.name} {s.thickness:.4g} mm"
+                    if any(n.name == name for n in doc.root.walk()):
+                        name = doc.unique_name(name + " - ")
+                    made.append(doc.add_body(s.shape, name, parent, color=b.color, material=b.material,
+                                             thickness=s.thickness))
+                    share[0] += s.area * s.thickness
+                share[1] += query.volume(b.shape)
+                if ms.disconnected(sheets) > 1:
+                    loose.append(b.name)
+                if self.hide.isChecked():
+                    b.visible = False
+            if not made:
+                raise ops.OpError(failed[0][1])
+        if not jobs or not self.modify("Superficie media", run):
+            return
+        self.pairs, self._shapes, self._scope = {}, {}, []
+        self.update_preview()
+        text = (f"Superfici create: {len(made)}. Area per spessore: {100 * share[0] / share[1]:.1f}% "
+                "del volume dei solidi.")
+        if loose:
+            text += f"\nSuperfici non tutte collegate tra loro: {', '.join(loose)}."
+        if failed:
+            text += f"\nNon riusciti: {', '.join(n for n, _ in failed)}."
+        self.say(text, bool(loose or failed))
+        self.win.status(text.replace("\n", " "))      # il pannello è lungo: il messaggio può essere fuori vista
+
+
 TOOLS = [SelectTool, PullTool, MoveTool, FillTool, CombineTool, SplitTool, ShellTool, MirrorTool,
          PatternTool, SectionTool, MeasureTool, BoxTool, CylinderTool, ConeTool, SphereTool,
-         SimplifyTool, SmallFacesTool]
+         SimplifyTool, SmallFacesTool, MidsurfaceTool]

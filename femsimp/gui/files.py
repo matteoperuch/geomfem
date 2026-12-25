@@ -23,7 +23,10 @@ from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDF import TDF_Label, TDF_LabelSequence
 from OCP.TDataStd import TDataStd_Name
 from OCP.TDocStd import TDocStd_Document
+from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
+from OCP.TopoDS import TopoDS
 from OCP.XCAFDoc import (XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool,
                          XCAFDoc_ShapeTool)
 
@@ -62,10 +65,31 @@ def _color(tool, *labels) -> tuple | None:
 
 # --------------------------------------------------------------- lettura
 
+def split_bodies(shape) -> list:
+    """Corpi contenuti in una shape: i solidi e gli shell che non ne fanno parte.
+
+    Le facce sciolte restano insieme, in un corpo solo: in una geometria da
+    ricucire sono centinaia, e un corpo per faccia renderebbe l'albero inutile.
+    """
+    def free(kind, inside) -> list:
+        """Elementi del tipo dato che non stanno dentro uno di tipo superiore."""
+        out, exp = [], TopExp_Explorer(shape, kind, inside)
+        while exp.More():
+            out.append(exp.Current())
+            exp.Next()
+        return out
+
+    out = solids(shape) + [TopoDS.Shell_s(s) for s in free(TopAbs_SHELL, TopAbs_SOLID)]
+    loose = [TopoDS.Face_s(f) for f in free(TopAbs_FACE, TopAbs_SHELL)]
+    if out and loose:
+        out.append(compound(loose))
+    return out or [shape]
+
+
 def load_step(path) -> Component:
     """Legge uno STEP e ricostruisce l'albero con nomi, colori e posizioni.
 
-    Una parte con più solidi diventa un componente con un corpo per solido.
+    Una parte con più corpi diventa un componente con un corpo per solido o superficie.
     """
     reader = STEPCAFControl_Reader()
     reader.SetNameMode(True)
@@ -104,7 +128,7 @@ def load_step(path) -> Component:
         if shape.IsNull():
             return
         shape = shape.Moved(loc)
-        parts = solids(shape) or [shape]
+        parts = split_bodies(shape)
         color = _color(ct, label, ref)
         name = name or "Solido"
         if len(parts) > 1:
@@ -137,7 +161,7 @@ def load_tree(path) -> Component:
         return load_step(path)
     shape = cadio.load(path)       # BREP, oppure errore "formato non supportato"
     root = Component(path.stem)
-    for i, s in enumerate(solids(shape) or [shape]):
+    for i, s in enumerate(split_bodies(shape)):
         root.children.append(Body(f"Solido{i + 1}", s, PALETTE[i % len(PALETTE)]))
     return root
 
@@ -235,7 +259,8 @@ def _save_project(doc: Document, path: Path) -> None:
             return {"type": "component", "id": n.id, "name": n.name, "visible": n.visible,
                     "children": [node(c) for c in n.children]}
         return {"type": "body", "id": n.id, "name": n.name, "visible": n.visible,
-                "color": list(n.color), "opacity": n.opacity, "material": n.material}
+                "color": list(n.color), "opacity": n.opacity, "material": n.material,
+                "thickness": n.thickness}
 
     data = {"format": FORMAT, "tree": node(doc.root),
             "groups": [{"name": g.name, "refs": [list(r) for r in doc.group_refs(g)]}
@@ -269,7 +294,8 @@ def _load_project(path: Path) -> Document:
                     f = Path(tmp) / f"{int(d['id'])}.brep"
                     f.write_bytes(z.read(f"bodies/{int(d['id'])}.brep"))
                     n = Body(d["name"], cadio.load(f), tuple(d["color"]), d["opacity"],
-                             d["visible"], d["material"])
+                             d["visible"], d["material"],
+                             d.get("thickness", 0.0))      # assente nei progetti più vecchi
                 ids[d["id"]] = n.id
                 return n
 

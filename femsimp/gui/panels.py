@@ -498,7 +498,7 @@ class PropertiesPanel(QTreeWidget):
                 self._body(b, [doc.body(i) for i in self.win.selection.bodies()])
             else:
                 self._section("Corpo", [("Nome", b.name)])
-            for name, rows in query.properties(r.kind, doc.shape_of(r), b.material):
+            for name, rows in query.properties(r.kind, doc.shape_of(r), b.material, b.thickness):
                 self._section(name, rows)
         self.expandAll()
         self._busy = False
@@ -543,6 +543,13 @@ class PropertiesPanel(QTreeWidget):
         mat.setCurrentText(b.material)
         mat.activated.connect(lambda _: self._set(group, "material", mat.currentText()))
         row("Materiale", mat)
+        if query.is_surface(b.shape):
+            sheets = [x for x in group if query.is_surface(x.shape)]
+            t = Number(b.thickness, 0, 1e6)
+            t.setToolTip("Spessore della parete rappresentata da questa superficie")
+            # editingFinished arriva anche quando il campo perde il fuoco senza modifiche.
+            t.editingFinished.connect(lambda: t.value() != b.thickness and self._set(sheets, "thickness", t.value()))
+            row("Spessore", t)
 
     def _set(self, group, attr, value):
         """Cambia un attributo su tutti i corpi selezionati."""

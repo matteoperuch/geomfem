@@ -105,6 +105,7 @@ class Body:
     opacity: float = 1.0
     visible: bool = True
     material: str = "Acciaio"
+    thickness: float = 0.0      # solo per i corpi superficie: spessore della parete, in mm
     id: int = field(default_factory=new_id)
     _topo: Topology | None = field(default=None, repr=False, compare=False)
 

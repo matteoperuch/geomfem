@@ -206,7 +206,7 @@ class MainWindow(QMainWindow):
             "Prepara",
             G("Semplifica").large(a["simplify"], a["fill"], a["merge"]),
             G("Analisi").large(soon("Imprint", "imprint", "Per ora dalla riga di comando: --imprint"),
-                               soon("Volume\nfluido", "fluid"), soon("Superficie\nmedia", "midsurface")),
+                               soon("Volume\nfluido", "fluid"), a["midsurface"]),
             G("Gruppi").large(a["group"]))
 
     # ================================================================ layout
@@ -560,15 +560,20 @@ class MainWindow(QMainWindow):
         self.view.look_along(n)
 
     # =========================================================== ripara
-    def _targets(self) -> list:
-        """Corpi selezionati, o tutti se non c'è selezione."""
-        return [self.doc.body(i) for i in self.selection.bodies()] or self.doc.bodies()
+    def _targets(self, only_solids: bool = False) -> list:
+        """Corpi selezionati, o tutti se non c'è selezione.
+
+        Con `only_solids` si saltano i corpi superficie: una riparazione su tutto
+        il documento non deve fallire perché ci sono anche superfici medie.
+        """
+        bodies = [self.doc.body(i) for i in self.selection.bodies()] or self.doc.bodies()
+        return [b for b in bodies if not (only_solids and query.is_surface(b.shape))]
 
     def _per_body(self, label: str, fn) -> None:
         """Applica `fn` alla geometria dei corpi e riporta come cambiano le facce."""
-        bodies = self._targets()
+        bodies = self._targets(only_solids=True)
         if not bodies:
-            return self.status("Il documento è vuoto.")
+            return self.status(f"{label}: non ci sono solidi su cui lavorare.")
         before = sum(b.topo.count(FACE) for b in bodies)
 
         def run():

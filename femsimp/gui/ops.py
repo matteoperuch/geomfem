@@ -23,7 +23,7 @@ from OCP.TopTools import TopTools_ListOfShape
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
-from .. import defeature
+from .. import defeature, midsurface as ms
 from ..assembly import solids
 from ..recognize import Feature, tangent_edges
 from ..topo import Adjacency
@@ -311,6 +311,16 @@ def remove_small_faces(shape, face_indices) -> tuple[TopoDS_Shape, int, list[int
     if len(rest) == total:
         raise OpError("Facce piccole: OCCT non riesce a richiudere il solido senza queste facce.")
     return _finish(out, "Facce piccole"), total - len(rest), rest
+
+
+def midsurface(shape, pairs, position: str, extend: bool, trim: bool) -> list[ms.Sheet]:
+    """Superfici medie di un solido (vedi femsimp.midsurface.extract)."""
+    try:
+        return ms.extract(shape, pairs, position, extend, trim)
+    except ms.MidsurfaceError as e:
+        raise OpError(str(e)) from e
+    except Exception as e:           # Standard_Failure di OCCT
+        raise OpError("Superficie media: operazione non riuscita su questo corpo.") from e
 
 
 def combine(target, tools, op: str) -> TopoDS_Shape:

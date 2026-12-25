@@ -95,6 +95,9 @@ SVG = {
     "interference": f'<rect x="4" y="9" width="15" height="15" fill="#b4c4d1" {_L}/><rect x="13" y="5" width="15" height="15" fill="#c8402f" fill-opacity=".6" {_L}/>',
     "fluid": f'<path d="M9 5v22M23 5v22" fill="none" {_L}/><path d="M9 11h14v10H9z" fill="#7fbbe8" {_L}/>',
     "midsurface": f'<path d="M6 9l14-5v20L6 29z" fill="#dfe8ef" {_L}/><path d="M10 9l14-5v20l-14 5z" fill="{_O}" fill-opacity=".7" {_L}/>',
+    "side_top": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 9h24" stroke="#12a9b5" stroke-width="4"/>',
+    "side_middle": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 16h24" stroke="#e07b00" stroke-width="4"/>',
+    "side_bottom": f'<path d="M4 9h24M4 23h24" fill="none" {_L}/><path d="M4 9h24v14H4z" fill="#dfe8ef"/><path d="M4 23h24" stroke="#2e9a55" stroke-width="4"/>',
     # --- filtri di selezione, guide e albero
     "smart": f'{_cube(14, 18, 11, top=_O)}<path d="M20 4l8 7-4 .5 2 4-2 1-2-4-3 2z" fill="#fff" {_L}/>',
     "body": _cube(16, 16, 13, "#f8bd74", "#f0a040", "#d98a2b"),
