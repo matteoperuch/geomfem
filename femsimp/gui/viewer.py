@@ -18,12 +18,13 @@ import math
 import sys
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
-from OCP.AIS import (AIS_InteractiveContext, AIS_RubberBand, AIS_Shaded, AIS_Shape,
-                     AIS_TextLabel, AIS_ViewCube, AIS_WireFrame)
+from OCP.AIS import (AIS_InteractiveContext, AIS_NListOfEntityOwner, AIS_RubberBand, AIS_Shaded,
+                     AIS_Shape, AIS_TextLabel, AIS_ViewCube, AIS_WireFrame)
 from OCP.Aspect import (Aspect_DisplayConnection, Aspect_GDM_Lines, Aspect_GFM_VER,
-                        Aspect_GT_Rectangular, Aspect_TODT_SUBTITLE, Aspect_TOL_SOLID, Aspect_TOTP_LEFT_LOWER)
+                        Aspect_GT_Rectangular, Aspect_POM_Fill, Aspect_TODT_SUBTITLE, Aspect_TOL_SOLID,
+                        Aspect_TOTP_LEFT_LOWER)
 from OCP.Bnd import Bnd_Box
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Graphic3d import (Graphic3d_Camera, Graphic3d_ClipPlane, Graphic3d_NOM_SHINY_PLASTIC,
@@ -37,7 +38,7 @@ from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
 from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.V3d import (V3d_TypeOfOrientation, V3d_Viewer, V3d_ZBUFFER)
-from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Vec
 
 from .. import beams
 from . import theme
@@ -103,6 +104,7 @@ class OccView(QWidget):
         self._items: dict[int, tuple] = {}   # id corpo -> (AIS, shape, aspetto)
         self._sections: dict[int, tuple] = {}   # id trave -> (AIS del solido, trave, aspetto)
         self.show_sections = False
+        self._plane: gp_Ax3 | None = None      # piano dello schizzo in corso
         self._highlight: list = []
         self._preview: list = []
         self._clip: Graphic3d_ClipPlane | None = None
@@ -229,7 +231,7 @@ class OccView(QWidget):
         for bid in [i for i in self._items if i not in wanted or self._items[i][1] is not wanted[i].shape]:
             self.ctx.Remove(self._items.pop(bid)[0], False)
         for bid, b in wanted.items():
-            look = (b.color, b.opacity, self.mode)
+            look = (b.color, b.opacity, self.mode, b.sketch is not None)
             if bid in self._items:
                 ais, shape, old = self._items[bid]
                 if old != look:
@@ -245,11 +247,10 @@ class OccView(QWidget):
             # Modo di selezione 0 e non -1: con -1 OCCT non registra l'oggetto nel
             # selettore e le attivazioni successive non hanno effetto.
             self.ctx.Display(ais, ais.DisplayMode(), 0, False)
-            self._activate(ais)
             self._items[bid] = (ais, b.shape, look)
+            self._activate(ais)
         self._sync_sections()
-        if self._grid:
-            self.set_grid(True)
+        self._draw_grid()
         if first:
             self.fit()
         self.redraw()
@@ -280,9 +281,22 @@ class OccView(QWidget):
             self._sync_sections()
         self.redraw()
 
-    def _style(self, ais, rgb, opacity: float, mode: str) -> None:
+    def _style(self, ais, rgb, opacity: float, mode: str, sketch: bool = False) -> None:
         """Applica colore, trasparenza e modo di visualizzazione a un corpo."""
         d = ais.Attributes()
+        if sketch:
+            # Curve sempre visibili e spesse, qualunque sia il modo scelto per i solidi.
+            ais.SetColor(color(rgb))
+            line = Prs3d_LineAspect(color(theme.SKETCH), Aspect_TOL_SOLID, 2.5)
+            d.SetFaceBoundaryDraw(True)
+            d.SetFaceBoundaryAspect(line)
+            d.SetWireAspect(line)
+            d.SetFreeBoundaryAspect(line)
+            ais.SetTransparency(1.0 - opacity)
+            # Uno schizzo su una faccia ha la stessa profondità: va disegnato davanti.
+            ais.SetPolygonOffsets(int(Aspect_POM_Fill), -1.0, -1.0)
+            ais.SetDisplayMode(AIS_Shaded)
+            return
         if not ais.Shape().IsNull() and is_line(ais.Shape()):
             # Linee d'asse: spesse, altrimenti non si distinguono dagli spigoli.
             ais.SetColor(color(rgb))
@@ -302,7 +316,7 @@ class OccView(QWidget):
         """Cambia il modo di visualizzazione (vedi DISPLAY_MODES)."""
         self.mode = mode
         for bid, (ais, shape, look) in self._items.items():
-            look = (*look[:2], mode)
+            look = (*look[:2], mode, look[3])
             self._style(ais, *look)
             self.ctx.SetDisplayMode(ais, ais.DisplayMode(), False)
             self.ctx.Redisplay(ais, False)
@@ -414,10 +428,23 @@ class OccView(QWidget):
         return None if b.IsVoid() else b.Get()
 
     def set_grid(self, on: bool) -> None:
-        """Mostra o nasconde la griglia sul piano XY, in scala con il modello."""
+        """Mostra o nasconde la griglia."""
         self._grid = on
+        self._draw_grid()
+        self.redraw()
+
+    def set_sketch_plane(self, axes: gp_Ax3 | None) -> None:
+        """Piano dello schizzo in corso: la griglia si sposta lì. None torna al piano XY."""
+        self._plane = axes
+        self.ctx.ClearDetected(False)       # disegnando non si evidenzia più nulla
+        self.viewer.SetPrivilegedPlane(axes or gp_Ax3())
+        self._draw_grid()
+        self.redraw()
+
+    def _draw_grid(self) -> None:
+        """Griglia in scala con il modello; durante uno schizzo c'è sempre."""
         self.viewer.DeactivateGrid()
-        if on:
+        if self._grid or self._plane is not None:
             b = self.scene_box()
             size = max((abs(v) for v in b), default=50) if b else 50
             step = 10 ** math.floor(math.log10(max(size, 1e-3)))
@@ -428,7 +455,6 @@ class OccView(QWidget):
             self.viewer.ActivateGrid(Aspect_GT_Rectangular, Aspect_GDM_Lines)
             # Tinte chiare: la griglia è un riferimento, non deve coprire il pezzo.
             self.viewer.Grid(True).SetColors(color((0.70, 0.76, 0.81)), color((0.55, 0.62, 0.68)))
-        self.redraw()
 
     # ============================================================== camera
     def fit(self) -> None:
@@ -535,6 +561,15 @@ class OccView(QWidget):
         """Posizione sullo schermo di un punto del modello."""
         return self.view.Convert(p.X(), p.Y(), p.Z())
 
+    def on_plane(self, x: int, y: int, axes: gp_Ax3) -> gp_Pnt | None:
+        """Punto del piano sotto un pixel; None se il piano si vede quasi di taglio."""
+        px, py, pz, dx, dy, dz = self.view.ConvertWithProj(x, y)
+        n, d, eye = gp_Vec(axes.Direction()), gp_Vec(dx, dy, dz), gp_Pnt(px, py, pz)
+        along = n.Dot(d)
+        if abs(along) < 0.05 * d.Magnitude():
+            return None
+        return eye.Translated(d.Multiplied(gp_Vec(eye, axes.Location()).Dot(n) / along))
+
     def pixel_size(self) -> float:
         """Lunghezza nel modello corrispondente a un pixel, al centro della vista."""
         return self.view.Convert(1000) / 1000
@@ -564,6 +599,14 @@ class OccView(QWidget):
         self.ctx.Deactivate(ais)
         for m in FILTERS[self.filter]:
             self.ctx.Activate(ais, m)
+        if any(item[0] is ais and item[2][3] for item in self._items.values()):
+            # A parità di profondità vince lo schizzo, altrimenti disegnato sulla
+            # faccia di un solido non si potrebbe cliccare.
+            owners = AIS_NListOfEntityOwner()
+            self.ctx.MainSelector().ActiveOwners(owners)
+            for o in owners:
+                if o.Selectable() is ais:
+                    o.SetPriority({TopAbs_VERTEX: 9, TopAbs_EDGE: 8}.get(o.Shape().ShapeType(), 6))
 
     def set_filter(self, name: str) -> None:
         """Cambia il filtro di selezione (vedi FILTERS)."""
@@ -640,14 +683,18 @@ class OccView(QWidget):
         lx, ly = self._last
         if self._press is None:
             self._last = (x, y)
-            self.hovered.emit(self.detect(x, y))
+            if self._drawing():
+                self.tool.hover(x, y)
+            else:
+                self.hovered.emit(self.detect(x, y))
             return
         x0, y0, button, _ = self._press
         if self._action is None:
             if button != Qt.LeftButton or max(abs(x - x0), abs(y - y0)) < self.DRAG_PIXELS:
                 return
             # Lo strumento attivo ha la precedenza; se rifiuta, è un rettangolo.
-            if self.tool is not None and self.tool.drag_start(x0, y0, self.detect(x0, y0)):
+            ref = None if self._drawing() else self.detect(x0, y0)
+            if self.tool is not None and self.tool.drag_start(x0, y0, ref):
                 self._action = "tool"
             else:
                 self._action = "box"
@@ -702,10 +749,29 @@ class OccView(QWidget):
                 self.view.SetProj(owner.MainOrientation(), False)
                 self.fit()
             return
-        self.picked.emit(ref, add)
+        if self._drawing():
+            self.tool.point(x, y, add)
+        else:
+            self.picked.emit(ref, add)
+
+    def _drawing(self) -> bool:
+        """True se clic e movimenti servono a disegnare, non a selezionare."""
+        return self.tool is not None and self.tool.draws and self._plane is not None
+
+    def keyPressEvent(self, e):
+        """Una cifra scritta durante il disegno va nella prima quota dello strumento."""
+        if self._drawing() and e.text() and e.text() in "0123456789.,-" and self.tool.dims:
+            field = next((w for w in self.tool.dims if w.isVisible() and w not in self.tool.locked), None)
+            if field:
+                field.setFocus()
+                field.selectAll()
+                return QApplication.sendEvent(field, e)
+        super().keyPressEvent(e)
 
     def mouseDoubleClickEvent(self, e):
         """Doppio clic: estende la selezione (catena di spigoli, corpo intero)."""
+        if e.button() == Qt.LeftButton and self._drawing():
+            return self.tool.close_curve()
         if e.button() == Qt.LeftButton and not self.nav_mode:
             ref = self.detect(*self._xy(e))
             if ref is not None:

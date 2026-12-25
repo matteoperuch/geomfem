@@ -144,6 +144,14 @@ def curve(edge) -> dict:
     return out
 
 
+def circle_center(edge) -> gp_Pnt | None:
+    """Centro di uno spigolo circolare, None per gli altri."""
+    if BRep_Tool.Degenerated_s(edge):
+        return None
+    ad = BRepAdaptor_Curve(edge)
+    return ad.Circle().Location() if ad.GetType() == GeomAbs_Circle else None
+
+
 def center_normal(face) -> tuple[gp_Pnt, gp_Dir | None]:
     """Punto centrale della faccia e normale uscente dal materiale."""
     u, v, _ = face_center_uv(face)

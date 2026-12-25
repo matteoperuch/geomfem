@@ -35,6 +35,7 @@ from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
 from .. import beams, cadio
 from ..assembly import solids
 from .document import PALETTE, Body, Component, Document, NamedView, Ref
+from .sketch import Sketch
 
 FORMAT = 1     # versione del formato .femcad
 
@@ -195,7 +196,7 @@ def save_document(doc: Document, path) -> Path:
     elif ext in (".step", ".stp"):
         _save_step(doc, path)
     elif ext == ".brep":
-        cadio.save(compound([b.shape for b in doc.bodies()]), path)
+        cadio.save(compound([b.shape for b in doc.bodies() if _exported(doc, b)]), path)
     else:
         raise cadio.CadIOError(f"Formato non supportato: {ext}")
     return path
@@ -214,6 +215,11 @@ def compound(shapes):
     return comp
 
 
+def _exported(doc: Document, b: Body) -> bool:
+    """Gli schizzi sono costruzione: nei formati di scambio vanno solo se non c'è altro."""
+    return b.sketch is None or all(x.sketch for x in doc.bodies())
+
+
 def _save_step(doc: Document, path: Path) -> None:
     """Scrive uno STEP AP214 con la struttura dell'assieme, i nomi e i colori."""
     xdoc = _xcaf()
@@ -230,9 +236,11 @@ def _save_step(doc: Document, path: Path) -> None:
         name(lab, comp.name)
         for ch in comp.children:
             if isinstance(ch, Component):
-                if not any(isinstance(n, Body) for n in ch.walk()):
+                if not any(isinstance(n, Body) and _exported(doc, n) for n in ch.walk()):
                     continue          # lo STEP non ha componenti vuoti
                 part = build(ch)
+            elif not _exported(doc, ch):
+                continue
             else:
                 part = st.AddShape(ch.shape, False)
                 name(part, ch.name)
@@ -276,7 +284,8 @@ def _save_project(doc: Document, path: Path) -> None:
                     "children": [node(c) for c in n.children]}
         return {"type": "body", "id": n.id, "name": n.name, "visible": n.visible,
                 "color": list(n.color), "opacity": n.opacity, "material": n.material,
-                "thickness": n.thickness, "beam": beam(n.beam)}
+                "thickness": n.thickness, "beam": beam(n.beam),
+                "sketch": n.sketch.to_json() if n.sketch else None}
 
     data = {"format": FORMAT, "tree": node(doc.root),
             "groups": [{"name": g.name, "refs": [list(r) for r in doc.group_refs(g)]}
@@ -330,7 +339,8 @@ def _load_project(path: Path) -> Document:
                 else:
                     n = Body(d["name"], shape(f"bodies/{int(d['id'])}.brep"), tuple(d["color"]), d["opacity"],
                              d["visible"], d["material"],
-                             d.get("thickness", 0.0), beam(d["beam"]) if d.get("beam") else None)
+                             d.get("thickness", 0.0), beam(d["beam"]) if d.get("beam") else None,
+                             Sketch.from_json(d["sketch"]) if d.get("sketch") else None)
                 ids[d["id"]] = n.id
                 return n
 

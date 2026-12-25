@@ -17,7 +17,7 @@ from OCP.gp import gp_Trsf
 
 from .. import __version__, defeature, heal
 from ..cadio import CadIOError
-from . import files, ops, query, tools
+from . import files, ops, query, sketch_tools, tools
 from .document import BODY, FACE, Component, Document, Ref
 from .icons import icon
 from .panels import (GroupsPanel, OptionsPanel, PropertiesPanel, SelectionPanel, StructureTree,
@@ -47,7 +47,8 @@ class MainWindow(QMainWindow):
 
         self._guide_buttons: list = []
         self.view = OccView()
-        self.tools = {T.key: T(self) for T in tools.TOOLS}
+        self.session = sketch_tools.Session(self)
+        self.tools = {T.key: T(self) for T in (*tools.TOOLS, *sketch_tools.TOOLS)}
         self.tool: tools.Tool | None = None
         self._build_actions()
         self._build_ribbon()
@@ -146,7 +147,8 @@ class MainWindow(QMainWindow):
 
         # Strumenti: uno solo attivo alla volta
         group = QActionGroup(self)
-        keys = {"select": "S", "pull": "T", "move": "M", "fill": "R", "combine": "I", "section": "X", "measure": "D"}
+        keys = {"select": "S", "pull": "T", "move": "M", "fill": "R", "combine": "I", "section": "X", "measure": "D",
+                "sketch": "K", "line": "L", "circle": "C"}
         for key, tool in self.tools.items():
             a = QAction(icon(key), tool.title, self, checkable=True)
             if key in keys:
@@ -184,8 +186,9 @@ class MainWindow(QMainWindow):
             G("Appunti").large(a["paste"]).small(a["copy"], a["delete"], a["component"]),
             G("Orienta").large(a["home"], a["normal"]).small(
                 a["orbit"], a["pan"], a["zoom"]).small(a["fit"], a["prev"], a["next"], text=False),
-            G("Schizzo").small(*(soon(t, i) for t, i in (("Linea", "line"), ("Rettangolo", "rect"), ("Cerchio", "circle"),
-                                                         ("Arco", "arc"), ("Spline", "spline"), ("Piano", "sketch"))), text=False),
+            G("Schizzo").large(a["sketch"]).small(
+                a["line"], a["rect"], a["circle"], text=False).small(
+                a["arc"], a["spline"], a["sketch_edit"], text=False),
             G("Modifica").large(a["select"], a["pull"], a["move"], a["fill"]),
             G("Interseca").large(a["combine"], a["split"]).small(soon("Proietta", "project"), a["section"]),
             G("Crea").small(a["shell"], a["mirror"], a["pattern"]),
@@ -291,6 +294,8 @@ class MainWindow(QMainWindow):
             self.actions_[k].setChecked(False)
         if self.tool is not None:
             self.tool.deactivate()
+        if not self.tools[key].draws:
+            self.session.close()
         t = self.tool = self.view.tool = self.tools[key]
         self.actions_[key].setChecked(True)
         self.options.show_tool(t)
@@ -351,6 +356,8 @@ class MainWindow(QMainWindow):
         """Esc: esce dalla navigazione, poi svuota la selezione, poi torna a Seleziona."""
         if self.view.nav_mode:
             self.actions_[self.view.nav_mode].setChecked(False)
+        elif self.tool.cancel():
+            pass
         elif self.selection.refs:
             self.selection.clear()
         elif self.tool is not self.tools["select"]:
@@ -524,6 +531,8 @@ class MainWindow(QMainWindow):
     def delete(self) -> None:
         """Canc: elimina i corpi selezionati; con sole facce equivale a Riempi."""
         ids = [r.body for r in self.selection.of(BODY)]
+        if self.tool.remove():
+            return
         if ids:
             self.modify("Elimina", lambda: [self.doc.remove(i) for i in ids])
         elif self.selection.of(FACE):
@@ -617,6 +626,7 @@ class MainWindow(QMainWindow):
         """Sostituisce il documento corrente."""
         self.selection.clear()
         self.view.set_section(None)
+        self.session.drop()
         self.doc = doc
         self.refresh()
         self.set_tool("select")

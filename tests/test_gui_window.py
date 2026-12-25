@@ -4,6 +4,7 @@ Servono PySide6 e uno schermo. Su Linux senza schermo:
     xvfb-run -s "-screen 0 1440x900x24" pytest
 Altrimenti questi test vengono saltati.
 """
+import math
 import os
 import sys
 from pathlib import Path
@@ -121,7 +122,6 @@ def test_round_from_options(window, box):
     window.selection.set([Ref(box.id, EDGE, 1)])
     window.tool.value.setValue(2)
     window.tool.apply()
-    import math
     assert query.volume(window.doc.bodies()[0].shape) == pytest.approx(8000 - (4 - math.pi) * 20)
 
 
@@ -301,3 +301,62 @@ def test_decimal_comma(window):
     """Virgola e punto sono entrambi separatori decimali."""
     n = window.tools["pull"].value
     assert n.valueFromText("2,5") == n.valueFromText("2.5") == 2.5
+
+
+def _at(w, u, v):
+    """Pixel di un punto dello schizzo in corso."""
+    p = w.session.data.to_world((u, v))
+    return _pixel(w, p.X(), p.Y(), p.Z())
+
+
+def test_sketch_on_face_and_pull(window, box):
+    """Cerchio disegnato su una faccia, tirato verso l'interno: diventa un foro."""
+    before = window.view.camera()
+    window.set_tool("sketch")
+    _click(window, *_pixel(window, 0, 0, 20))
+    window.tool.apply()
+    assert window.tool.key == "line" and window.session.data.origin[2] == pytest.approx(20)
+    window.set_tool("circle")
+    _click(window, *_at(window, 0, 0))
+    _click(window, *_at(window, 5, 0))
+    window.set_tool("pull")
+    assert window.view.camera()["eye"] == pytest.approx(before["eye"], abs=1e-3)
+    sketch = next(b for b in window.doc.bodies() if b.sketch)
+    assert window.selection.refs == [Ref(sketch.id, FACE, 1)]
+    # La regione è complanare alla faccia del cubo: il clic deve prendere la regione.
+    window.selection.clear()
+    _click(window, *_pixel(window, 2, 0, 20))
+    assert window.selection.refs == [Ref(sketch.id, FACE, 1)]
+    window.tool.value.setValue(-20)
+    window.tool.apply()
+    r = sketch.sketch.curves[0][2]
+    assert query.volume(window.doc.body(box.id).shape) == pytest.approx(8000 - 20 * math.pi * r * r, rel=1e-4)
+    assert not window.doc.body(sketch.id).visible
+
+
+def test_sketch_dimensions_undo_and_edit(window, box):
+    """Quota scritta a mano, annulla, Esc e modifica di una curva già disegnata."""
+    window.set_tool("line")
+    _click(window, *_at(window, 0, 0))
+    _event(window, QEvent.MouseMove, *_at(window, 6, 0), Qt.NoButton, Qt.NoButton)
+    window.tool.length.setValue(12.5)
+    window.tool.apply()
+    assert window.session.data.curves == (("line", (0, 0), (12.5, 0)),)
+    window.escape()                 # finisce la catena
+    assert window.tool.key == "line"
+    window.actions_["undo"].trigger()
+    assert window.session.data.curves == ()
+    window.set_tool("circle")
+    _click(window, *_at(window, 0, 0))
+    _event(window, QEvent.MouseMove, *_at(window, 4, 0), Qt.NoButton, Qt.NoButton)
+    window.tool.d.setValue(8)
+    window.tool.apply()
+    window.set_tool("sketch_edit")
+    _click(window, *_at(window, 4, 0))
+    window.tool.a.setValue(11)
+    window.tool.apply()
+    assert window.session.data.curves[0][2] == pytest.approx(5.5)
+    window.delete()
+    assert window.session.data.curves == ()
+    window.escape()
+    assert window.tool.key == "select" and window.session.empty is None

@@ -8,16 +8,18 @@ per usare l'interfaccia.
     main_window  finestra principale: ribbon, pannelli, menu, comandi
     viewer       vista 3D Open CASCADE dentro un widget Qt
     tools        strumenti interattivi (Seleziona, Tira, Sposta, Riempi, ...)
+    sketch_tools strumenti di schizzo: piano, curve, quote, modifica
     panels       Struttura, Selezione, Gruppi, Viste, Opzioni, Proprietà
     ribbon       barra multifunzione a schede
     icons        icone disegnate in SVG
     theme        colori e foglio di stile
     document     modello dati: albero dei componenti, corpi, gruppi, annulla
     files        apertura e salvataggio (STEP con nomi e colori, BREP, .femcad)
+    sketch       schizzo 2D: curve su un piano e regioni chiuse che ne risultano
     ops          operazioni di modellazione sui solidi
     query        misure e descrizione di facce, spigoli e vertici
     power        Power Selection: ricerca di geometria simile
 
-I moduli document, files, ops, query e power non dipendono da Qt: si possono
+I moduli document, files, sketch, ops, query e power non dipendono da Qt: si possono
 usare e testare senza aprire finestre.
 """

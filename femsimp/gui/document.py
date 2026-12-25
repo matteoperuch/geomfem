@@ -21,6 +21,7 @@ from OCP.gp import gp_Trsf
 
 from ..beams import Beam, moved
 from ..topo import Adjacency
+from .sketch import Sketch
 
 # Tipi di elemento selezionabile. "body" indica il corpo intero (indice 0).
 BODY, FACE, EDGE, VERTEX = "body", "face", "edge", "vertex"
@@ -110,6 +111,7 @@ class Body:
     material: str = "Acciaio"
     thickness: float = 0.0      # solo per i corpi superficie: spessore della parete, in mm
     beam: Beam | None = None    # solo per le travi: asse, profilo e orientamento
+    sketch: Sketch | None = None    # solo per gli schizzi: piano e curve, da cui si ricava la shape
     id: int = field(default_factory=new_id)
     _topo: Topology | None = field(default=None, repr=False, compare=False)
 
@@ -125,6 +127,8 @@ class Body:
         self.shape = BRepBuilderAPI_Transform(self.shape, trsf, True).Shape()
         if self.beam:
             self.beam = moved(self.beam, trsf)
+        if self.sketch:
+            self.sketch = self.sketch.moved(trsf)
 
 
 @dataclass

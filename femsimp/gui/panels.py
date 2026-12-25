@@ -545,8 +545,11 @@ class PropertiesPanel(QTreeWidget):
         mat.setCurrentText(b.material)
         mat.activated.connect(lambda _: self._set(group, "material", mat.currentText()))
         row("Materiale", mat)
-        if query.is_surface(b.shape) and not query.is_line(b.shape):
-            sheets = [x for x in group if query.is_surface(x.shape) and not query.is_line(x.shape)]
+        if b.sketch:
+            QTreeWidgetItem(top, ["Curve", str(len(b.sketch.curves))])
+            QTreeWidgetItem(top, ["Regioni chiuse", str(b.topo.count(FACE))])
+        elif query.is_surface(b.shape) and not query.is_line(b.shape):
+            sheets = [x for x in group if query.is_surface(x.shape) and not query.is_line(x.shape) and not x.sketch]
             t = Number(b.thickness, 0, 1e6)
             t.setToolTip("Spessore della parete rappresentata da questa superficie")
             # editingFinished arriva anche quando il campo perde il fuoco senza modifiche.

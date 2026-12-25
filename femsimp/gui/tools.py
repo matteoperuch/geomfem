@@ -29,6 +29,7 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Ax1, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from .. import beams, midsurface as ms, thinwalls
+from ..assembly import solids
 from . import ops, power, query, theme
 from .document import BODY, EDGE, FACE, PALETTE, Component, Ref
 from .files import compound, save_beam_table
@@ -76,6 +77,7 @@ class Tool:
     title = ""          # nome mostrato nell'interfaccia
     hint = ""           # istruzione mostrata nella vista e nel pannello
     apply_text = "Applica"
+    draws = False           # True: clic e movimenti nella vista servono a disegnare (vedi sketch_tools)
     whole_bodies = False    # True: lo strumento agisce su corpi interi, non su facce o spigoli
 
     def __init__(self, win):
@@ -175,6 +177,14 @@ class Tool:
     def apply(self) -> None:
         """Esegue l'operazione."""
 
+    def cancel(self) -> bool:
+        """Esc: interrompe l'operazione in corso. False se non c'è niente da interrompere."""
+        return False
+
+    def remove(self) -> bool:
+        """Canc: True se lo strumento lo gestisce da solo."""
+        return False
+
     # ------------------------------------------------------------- utilità
     def bodies(self) -> list:
         """Corpi coinvolti dalla selezione."""
@@ -251,7 +261,7 @@ class SelectTool(Tool):
 class PullTool(Tool):
     """Tira: estrude facce, cambia il raggio dei cilindri, raccorda o smussa spigoli."""
     key, title = "pull", "Tira"
-    hint = "Seleziona una faccia o uno spigolo e trascina, oppure scrivi il valore e premi Applica."
+    hint = "Seleziona una faccia, una regione di schizzo o uno spigolo e trascina, oppure scrivi il valore."
 
     def build(self):
         """Valore, modalità per le facce e per gli spigoli, scatto."""
@@ -261,9 +271,37 @@ class PullTool(Tool):
         self.edge_mode = self.choice("Spigoli", [("Raccordo", "round", "round"),
                                                  ("Smusso", "chamfer", "chamfer")], guide=True)
         self.snap = self.check("Scatta a valori tondi", True)
+        self._plans: dict = {}      # effetto dell'estrusione di uno schizzo, per non ricalcolarlo a ogni movimento
+
+    def activate(self):
+        """Subito dopo uno schizzo con una sola regione, la prende senza bisogno di cliccarla."""
+        s = self.win.session
+        b, s.last = self.win.doc.body(s.last) if s.last else None, None
+        if b and not self.win.selection.refs and b.topo.count(FACE) == 1:
+            self.win.selection.set([Ref(b.id, FACE, 1)])
+        super().activate()
+
+    def _faces(self) -> list:
+        """Facce scelte; uno schizzo selezionato per intero vale per tutte le sue regioni."""
+        doc, sel = self.win.doc, self.win.selection
+        whole = [doc.body(r.body) for r in sel.of(BODY)]
+        return sel.of(FACE) + [Ref(b.id, FACE, i) for b in whole if b.sketch
+                               for i in range(1, b.topo.count(FACE) + 1)]
+
+    def _solids(self) -> list:
+        """Solidi visibili, su cui può agire l'estrusione di uno schizzo."""
+        doc = self.win.doc
+        return [b for b in doc.bodies() if doc.is_shown(b.id) and not query.is_surface(b.shape)]
+
+    def _plan(self, face, v) -> tuple:
+        """Effetto dell'estrusione di una regione: (operazione, corpi)."""
+        found = self._solids()
+        op, hit = ops.region_targets(face, v, self.face_mode.currentData(), [b.shape for b in found])
+        return op, [found[k] for k in hit]
 
     def selection_changed(self):
         """Una selezione nuova riparte da zero."""
+        self._plans = {}
         self.value.setValue(0)
         self.say()
         self.update_preview()
@@ -271,7 +309,7 @@ class PullTool(Tool):
     def update_preview(self):
         """Estrusione in verde (aggiunge) o rosso (toglie); per il resto solo la quota."""
         sel, v = self.win.selection, self.value.value()
-        faces, edges = sel.of(FACE), sel.of(EDGE)
+        faces, edges = self._faces(), sel.of(EDGE)
         self.button.setEnabled(bool(faces or edges) and abs(v) > 1e-6)
         if not (faces or edges) or abs(v) < 1e-6:
             return self.win.view.set_preview()
@@ -280,7 +318,13 @@ class PullTool(Tool):
             f = self.win.doc.shape_of(r)
             at, n = query.center_normal(f)
             if query.surface(f)["type"] == "Piano":
-                cut = self.face_mode.currentData() == "cut" or (self.face_mode.currentData() == "auto" and v < 0)
+                mode = self.face_mode.currentData()
+                cut = mode == "cut" or (mode == "auto" and v < 0)
+                if self.win.doc.body(r.body).sketch and mode == "auto":
+                    key = r, v > 0
+                    if key not in self._plans:
+                        self._plans[key] = self._plan(f, v)[0]
+                    cut = self._plans[key] == "cut"
                 shapes.append((ops.prism(f, v), theme.PREVIEW_CUT if cut else theme.PREVIEW))
                 at = at.Translated(gp_Vec(n).Multiplied(v))
         if at is None:
@@ -330,13 +374,18 @@ class PullTool(Tool):
     def apply(self):
         """Modifica i corpi interessati, uno alla volta."""
         doc, v = self.win.doc, self.value.value()
-        faces, edges = self.win.selection.of(FACE), self.win.selection.of(EDGE)
+        faces, edges = self._faces(), self.win.selection.of(EDGE)
         if not (faces or edges) or abs(v) < 1e-6:
             return self.say("Seleziona una faccia o uno spigolo e indica un valore.", True)
+        if any(doc.body(r.body).sketch for r in edges):
+            return self.say("Di uno schizzo si tirano le regioni chiuse: seleziona una faccia azzurra.", True)
         mode = self.face_mode.currentData()
+        regions = [r for r in faces if doc.body(r.body).sketch]
+        faces = [r for r in faces if r not in regions]
 
         def run():
             """Calcola prima tutti i risultati, poi li assegna ai corpi."""
+            self._pull_regions(regions, v)
             for bid in dict.fromkeys(r.body for r in faces + edges):
                 b = doc.body(bid)
                 shape = b.shape
@@ -355,6 +404,25 @@ class PullTool(Tool):
             return self.say("Seleziona solo facce oppure solo spigoli dello stesso corpo.", True)
         if self.modify("Tira", run):
             self.value.setValue(0)
+
+    def _pull_regions(self, regions, v):
+        """Estrude le regioni di schizzo. Quelle con lo stesso effetto si uniscono in un pezzo solo."""
+        doc, plans = self.win.doc, {}
+        for r in regions:
+            f = doc.shape_of(r)
+            op, hit = self._plan(f, v)
+            plans.setdefault((op, tuple(b.id for b in hit)), []).append((r.body, ops.prism(f, v)))
+        for (op, ids), items in plans.items():
+            tool = ops.combine(items[0][1], [p for _, p in items[1:]], "unite")
+            if op == "new":
+                for s in solids(tool):      # regioni separate danno corpi separati
+                    doc.add_body(s, parent=doc.parent(items[0][0]))
+            for i in ids:
+                b = doc.body(i)
+                b.shape = ops.combine(b.shape, [tool], "unite" if op == "add" else "subtract")
+        # Lo schizzo usato si nasconde, ma resta modificabile.
+        for i in {r.body for r in regions}:
+            doc.body(i).visible = False
 
 
 class MoveTool(Tool):

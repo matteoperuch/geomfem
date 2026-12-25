@@ -137,6 +137,52 @@ def pull_face(shape, face, distance: float, mode: str = "auto") -> TopoDS_Shape:
     return _guard("Tira", lambda: _unify(algo(shape, p).Shape()))
 
 
+def region_targets(face, distance: float, mode: str, shapes: list) -> tuple[str, list[int]]:
+    """Cosa fa l'estrusione di una regione di schizzo: ("new", "add" o "cut", solidi interessati).
+
+    In automatico, se la regione poggia su un solido, tirando verso l'esterno si
+    aggiunge materiale e tirando verso l'interno se ne toglie; altrimenti nasce
+    un corpo nuovo. `shapes` sono i solidi visibili.
+    """
+    if mode == "new" or abs(distance) < 1e-6:
+        return "new", []
+    n = gp_Vec(query.center_normal(face)[1]).Multiplied(math.copysign(1.0, distance))
+    size = query.bbox(face)
+    near = [k for k, s in enumerate(shapes) if _boxes_touch(query.bbox(prism(face, distance)), query.bbox(s))]
+
+    def contact(step: float) -> dict:
+        """Area della regione, spostata di `step`, che cade dentro ogni solido."""
+        f = translate(face, *(c * step for c in (n.X(), n.Y(), n.Z())))
+        areas = {k: query.area(BRepAlgoAPI_Common(f, shapes[k]).Shape()) for k in near}
+        return {k: a for k, a in areas.items() if a > 1e-6 * query.area(face)}
+
+    step = min(1e-2, 1e-3 * math.dist(size[:3], size[3:]), abs(distance) / 2)
+    if mode == "auto":
+        behind, ahead = contact(-step), contact(step)
+        # Una regione a cavallo del bordo tocca da un lato solo: vince l'area maggiore.
+        mode = "new" if not behind and not ahead else \
+            "cut" if sum(ahead.values()) >= sum(behind.values()) else "add"
+        if mode == "add":
+            return mode, [max(behind, key=behind.get)]
+    elif mode == "add":
+        behind = contact(-step) or contact(step)
+        if not behind:
+            raise OpError("Tira: la regione non tocca nessun solido a cui aggiungere materiale.")
+        return mode, [max(behind, key=behind.get)]
+    if mode == "new":
+        return mode, []
+    solid = prism(face, distance)
+    hit = [k for k in near if query.volume(BRepAlgoAPI_Common(shapes[k], solid).Shape()) > 1e-9]
+    if not hit:
+        raise OpError("Tira: l'estrusione non incontra nessun solido da tagliare.")
+    return mode, hit
+
+
+def _boxes_touch(a: tuple, b: tuple, gap: float = 1e-3) -> bool:
+    """True se due ingombri si toccano o si sovrappongono."""
+    return all(a[i] <= b[i + 3] + gap and b[i] <= a[i + 3] + gap for i in range(3))
+
+
 def _offset_face(shape, face, distance: float) -> TopoDS_Shape:
     """Sposta una sola faccia lungo la normale, estendendo quelle vicine."""
     if abs(distance) < 1e-6:
