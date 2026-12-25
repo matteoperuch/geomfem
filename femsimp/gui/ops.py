@@ -23,7 +23,7 @@ from OCP.TopTools import TopTools_ListOfShape
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
-from .. import defeature, midsurface as ms, thinwalls
+from .. import beams, defeature, midsurface as ms, thinwalls
 from ..assembly import solids, touching_pairs
 from ..recognize import Feature, tangent_edges
 from ..topo import Adjacency
@@ -359,6 +359,16 @@ def midsurface(parts, position: str, extend: bool, trim: bool) -> list[ms.Sheet]
         raise OpError("Superficie media: operazione non riuscita su questo corpo.") from e
 
 
+def extract_beam(shape, slenderness: float, max_gap: float) -> beams.Beam:
+    """Trave ricavata da un solido (vedi femsimp.beams); OpError con il motivo se non lo è."""
+    try:
+        return beams.extract(shape, slenderness, max_gap)
+    except beams.BeamError as e:
+        raise OpError(str(e)) from e
+    except Exception as e:           # Standard_Failure di OCCT
+        raise OpError("analisi non riuscita su questo corpo") from e
+
+
 def combine(target, tools, op: str) -> TopoDS_Shape:
     """Booleana tra solidi: op = "unite", "subtract" o "intersect"."""
     algo = {"unite": BRepAlgoAPI_Fuse, "subtract": BRepAlgoAPI_Cut,
@@ -422,16 +432,26 @@ def transform(shape, trsf: gp_Trsf) -> TopoDS_Shape:
 
 def translate(shape, dx: float, dy: float, dz: float) -> TopoDS_Shape:
     """Trasla la shape."""
+    return transform(shape, translation(dx, dy, dz))
+
+
+def translation(dx: float, dy: float, dz: float) -> gp_Trsf:
+    """Trasformazione di sola traslazione."""
     t = gp_Trsf()
     t.SetTranslation(gp_Vec(dx, dy, dz))
-    return transform(shape, t)
+    return t
+
+
+def reflection(origin: gp_Pnt, normal: gp_Dir) -> gp_Trsf:
+    """Trasformazione speculare rispetto a un piano."""
+    t = gp_Trsf()
+    t.SetMirror(gp_Ax2(origin, normal))
+    return t
 
 
 def mirror(shape, origin: gp_Pnt, normal: gp_Dir) -> TopoDS_Shape:
     """Copia speculare rispetto a un piano."""
-    t = gp_Trsf()
-    t.SetMirror(gp_Ax2(origin, normal))
-    return _guard("Specchio", lambda: transform(shape, t))
+    return _guard("Specchio", lambda: transform(shape, reflection(origin, normal)))
 
 
 # ------------------------------------------------------- facce e spigoli vicini

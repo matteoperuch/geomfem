@@ -39,9 +39,11 @@ from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.V3d import (V3d_TypeOfOrientation, V3d_Viewer, V3d_ZBUFFER)
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
+from .. import beams
 from . import theme
 from .document import BODY, EDGE, FACE, VERTEX, Document, Ref
 from .files import compound
+from .query import is_line
 
 # Modalità di selezione di AIS_Shape: 0 shape intera, 1 vertici, 2 spigoli, 4 facce.
 FILTERS = {"smart": (4, 2, 1), "body": (0,), "face": (4,), "edge": (2,), "vertex": (1,)}
@@ -99,6 +101,8 @@ class OccView(QWidget):
         self.mode = "shaded_edges"
 
         self._items: dict[int, tuple] = {}   # id corpo -> (AIS, shape, aspetto)
+        self._sections: dict[int, tuple] = {}   # id trave -> (AIS del solido, trave, aspetto)
+        self.show_sections = False
         self._highlight: list = []
         self._preview: list = []
         self._clip: Graphic3d_ClipPlane | None = None
@@ -243,15 +247,48 @@ class OccView(QWidget):
             self.ctx.Display(ais, ais.DisplayMode(), 0, False)
             self._activate(ais)
             self._items[bid] = (ais, b.shape, look)
+        self._sync_sections()
         if self._grid:
             self.set_grid(True)
         if first:
             self.fit()
         self.redraw()
 
+    def _sync_sections(self) -> None:
+        """Disegna le travi visibili con il loro profilo, se richiesto.
+
+        Il solido è semitrasparente e non selezionabile: si seleziona la linea.
+        """
+        wanted = {b.id: b for b in self.doc.bodies() if b.beam and b.id in self._items} \
+            if self.show_sections and self.doc else {}
+        for bid, (ais, beam, look) in list(self._sections.items()):
+            b = wanted.get(bid)
+            if b is None or b.beam is not beam or b.color != look:
+                self.ctx.Remove(ais, False)
+                del self._sections[bid]
+        for bid, b in wanted.items():
+            if bid not in self._sections:
+                ais = AIS_Shape(beams.to_solid(b.beam))
+                self._style(ais, b.color, 0.55, "shaded_edges")
+                self.ctx.Display(ais, AIS_Shaded, -1, False)
+                self._sections[bid] = (ais, b.beam, b.color)
+
+    def set_sections(self, on: bool) -> None:
+        """Mostra o nasconde i profili delle travi."""
+        self.show_sections = on
+        if self.doc:
+            self._sync_sections()
+        self.redraw()
+
     def _style(self, ais, rgb, opacity: float, mode: str) -> None:
         """Applica colore, trasparenza e modo di visualizzazione a un corpo."""
         d = ais.Attributes()
+        if not ais.Shape().IsNull() and is_line(ais.Shape()):
+            # Linee d'asse: spesse, altrimenti non si distinguono dagli spigoli.
+            ais.SetColor(color(rgb))
+            ais.SetWidth(4.0)
+            ais.SetDisplayMode(AIS_WireFrame)
+            return
         d.SetFaceBoundaryDraw(mode in ("shaded_edges", "hidden"))
         ais.SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NOM_SHINY_PLASTIC))
         # "Linee nascoste" è ottenuto con facce bianche che coprono gli spigoli dietro.
@@ -310,7 +347,7 @@ class OccView(QWidget):
         for r in refs:
             s = self.doc.shape_of(r) if r.body in self._items else None
             if s is not None:
-                by_kind.setdefault(r.kind, []).append(s)
+                by_kind.setdefault(EDGE if r.kind == BODY and is_line(s) else r.kind, []).append(s)
         for kind in (BODY, FACE):
             if kind in by_kind:
                 self._highlight.append(self._solid_overlay(compound(by_kind[kind]), theme.SELECT, 0.25))
@@ -543,7 +580,8 @@ class OccView(QWidget):
             if ais is obj:
                 s = owner.Shape()
                 body = self.doc.body(bid)
-                if s.IsSame(body.shape):
+                # Una trave è un oggetto unico: ogni suo tratto seleziona il corpo.
+                if s.IsSame(body.shape) or (body.beam and s.ShapeType() == TopAbs_EDGE):
                     return Ref(bid, BODY)
                 kind = _KIND_OF.get(s.ShapeType())
                 i = body.topo.index(kind, s) if kind else 0

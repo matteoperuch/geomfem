@@ -17,6 +17,8 @@ from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import (GeomAbs_BSplineSurface, GeomAbs_BezierSurface, GeomAbs_Circle,
                          GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Ellipse, GeomAbs_Line,
                          GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus)
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS_Shape
 from OCP.gp import gp_Dir, gp_Pnt
 
@@ -92,6 +94,11 @@ def centroid(shape: TopoDS_Shape) -> gp_Pnt:
 def is_surface(shape: TopoDS_Shape) -> bool:
     """True se la shape è fatta di sole superfici, senza solidi."""
     return not solids(shape)
+
+
+def is_line(shape: TopoDS_Shape) -> bool:
+    """True se la shape è fatta di sole curve, come l'asse di una trave."""
+    return not TopExp_Explorer(shape, TopAbs_FACE).More()
 
 
 def is_valid(shape: TopoDS_Shape) -> bool:
@@ -195,10 +202,29 @@ def measure(kind_a: str, a, kind_b: str, b) -> dict:
             "angle": angle}
 
 
-def properties(kind: str, shape, material: str = "Acciaio", thickness: float = 0.0) -> list[tuple[str, list]]:
+def section_rows(beam) -> list[tuple[str, list]]:
+    """Categoria con il profilo di una trave; elenco vuoto se `beam` è None."""
+    if beam is None:
+        return []
+    s, f = beam.section, lambda x: f"{x:.6g}"
+    rows = [("Profilo", s.name), ("Area", f(s.area) + " mm²"), ("Iyy (asse forte)", f(s.iyy) + " mm⁴"),
+            ("Izz", f(s.izz) + " mm⁴"), ("J (torsione)", f(s.torsion) + " mm⁴")]
+    # Fuori dagli assi principali (angolari) Iyy e Izz non bastano.
+    if abs(s.iyz) > 1e-4 * s.iyy:
+        i1, i2, angle = s.principal
+        rows += [("Iyz", f(s.iyz) + " mm⁴"), ("Principali", f"{f(i1)}; {f(i2)} mm⁴ a {angle:.4g}°")]
+    z = beam.up
+    # + 0.0 toglie il segno agli zeri negativi.
+    rows.append(("Asse z locale", "; ".join(f"{round(v, 6) + 0.0:.4g}" for v in (z.X(), z.Y(), z.Z()))))
+    return [("Sezione", rows)]
+
+
+def properties(kind: str, shape, material: str = "Acciaio", thickness: float = 0.0,
+               beam=None) -> list[tuple[str, list]]:
     """Proprietà geometriche raggruppate per categoria: [(categoria, [(nome, testo)])].
 
-    `thickness` serve solo ai corpi superficie, per calcolarne la massa.
+    `thickness` serve solo ai corpi superficie, per calcolarne la massa; `beam`
+    (femsimp.beams.Beam) solo alle travi, per la sezione.
     """
     f = lambda x: f"{x:.6g}"
     p = lambda q: f"{q.X():.4g}; {q.Y():.4g}; {q.Z():.4g}"
@@ -225,7 +251,12 @@ def properties(kind: str, shape, material: str = "Acciaio", thickness: float = 0
     if kind == VERTEX:
         return [("Vertice", [("Posizione", p(BRep_Tool.Pnt_s(shape)))])]
     b = bbox(shape)
-    if is_surface(shape):
+    if is_line(shape):
+        mass = [("Lunghezza", f(beam.length if beam else length(shape)) + " mm")]
+        if beam:
+            v = beam.length * beam.section.area
+            mass += [("Volume", f(v) + " mm³"), ("Massa", f(v * 1e-9 * MATERIALS.get(material, 0)) + " kg")]
+    elif is_surface(shape):
         # Il volume di una superficie aperta non ha senso: conta area per spessore.
         a = area(shape)
         mass = [("Area", f(a) + " mm²")]
@@ -238,5 +269,5 @@ def properties(kind: str, shape, material: str = "Acciaio", thickness: float = 0
                 ("Massa", f(v * 1e-9 * MATERIALS.get(material, 0)) + " kg"),
                 ("Baricentro", p(centroid(shape)))]
     size = [("Dimensioni", f"{b[3]-b[0]:.5g} × {b[4]-b[1]:.5g} × {b[5]-b[2]:.5g} mm")] if b else []
-    return [("Proprietà di massa", mass), ("Ingombro", size),
+    return section_rows(beam) + [("Proprietà di massa", mass), ("Ingombro", size),
             ("Controllo", [("Geometria valida", "Sì" if is_valid(shape) else "No")])]

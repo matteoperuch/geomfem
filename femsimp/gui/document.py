@@ -12,11 +12,14 @@ import itertools
 from dataclasses import dataclass, field, replace
 from typing import Iterator, NamedTuple
 
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS, TopoDS_Shape
+from OCP.gp import gp_Trsf
 
+from ..beams import Beam, moved
 from ..topo import Adjacency
 
 # Tipi di elemento selezionabile. "body" indica il corpo intero (indice 0).
@@ -106,6 +109,7 @@ class Body:
     visible: bool = True
     material: str = "Acciaio"
     thickness: float = 0.0      # solo per i corpi superficie: spessore della parete, in mm
+    beam: Beam | None = None    # solo per le travi: asse, profilo e orientamento
     id: int = field(default_factory=new_id)
     _topo: Topology | None = field(default=None, repr=False, compare=False)
 
@@ -115,6 +119,12 @@ class Body:
         if self._topo is None or self._topo.shape is not self.shape:
             self._topo = Topology(self.shape)
         return self._topo
+
+    def move(self, trsf: gp_Trsf) -> None:
+        """Trasforma la geometria e, per una trave, anche asse e orientamento."""
+        self.shape = BRepBuilderAPI_Transform(self.shape, trsf, True).Shape()
+        if self.beam:
+            self.beam = moved(self.beam, trsf)
 
 
 @dataclass
@@ -228,6 +238,13 @@ class Document:
         b = Body(name or self.unique_name("Solido"), shape, **attrs)
         (parent or self.active_component()).children.append(b)
         return b
+
+    def add_copy(self, b: Body, trsf: gp_Trsf, parent: Component | None = None) -> Body:
+        """Aggiunge una copia trasformata di un corpo, con tutti i suoi attributi."""
+        new = replace(b, id=new_id(), name=self.unique_name(b.name + "_"), visible=True, _topo=None)
+        new.move(trsf)
+        (parent or self.active_component()).children.append(new)
+        return new
 
     def unique_name(self, base: str) -> str:
         """Nome del tipo "Solido3" non ancora usato nell'albero."""

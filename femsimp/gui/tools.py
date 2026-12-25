@@ -19,7 +19,7 @@ import math
 
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
@@ -28,10 +28,10 @@ from OCP.AIS import (AIS_Manipulator, AIS_ManipulatorObjectSequence, AIS_MM_Rota
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Ax1, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
-from .. import midsurface as ms, thinwalls
+from .. import beams, midsurface as ms, thinwalls
 from . import ops, power, query, theme
 from .document import BODY, EDGE, FACE, PALETTE, Component, Ref
-from .files import compound
+from .files import compound, save_beam_table
 from .icons import icon
 
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
@@ -449,12 +449,10 @@ class MoveTool(Tool):
         def run():
             """Applica la trasformazione a ogni corpo."""
             for b in bodies:
-                s = ops.transform(b.shape, trsf)
                 if self.copy.isChecked():
-                    new.append(doc.add_body(s, doc.unique_name(b.name + "_"), doc.parent(b.id), color=b.color,
-                                            opacity=b.opacity, material=b.material))
+                    new.append(doc.add_copy(b, trsf, doc.parent(b.id)))
                 else:
-                    b.shape = s
+                    b.move(trsf)
         self._detach()
         if self.modify("Sposta", run):
             for w in (*self.d, self.angle):
@@ -609,13 +607,14 @@ class MirrorTool(PlaneTool):
 
         def run():
             """Specchia ogni corpo selezionato."""
+            t = ops.reflection(*self.plane())
             for b in bodies:
-                s = ops.mirror(b.shape, *self.plane())
                 if self.copy.isChecked():
-                    doc.add_body(s, doc.unique_name(b.name + "_"), doc.parent(b.id), color=b.color,
-                                 opacity=b.opacity, material=b.material)
+                    b = doc.add_copy(b, t, doc.parent(b.id))
                 else:
-                    b.shape = s
+                    b.move(t)
+                if not query.is_surface(b.shape):
+                    ops.checked(b.shape, "Specchio")
         if bodies:
             self.modify("Specchio", run)
 
@@ -652,8 +651,7 @@ class PatternTool(Tool):
             """Crea tutte le copie."""
             for b in bodies:
                 for o in self._offsets():
-                    doc.add_body(ops.translate(b.shape, *o), doc.unique_name(b.name + "_"), doc.parent(b.id),
-                                 color=b.color, opacity=b.opacity, material=b.material)
+                    doc.add_copy(b, ops.translation(*o), doc.parent(b.id))
         if bodies:
             self.modify("Serie lineare", run)
 
@@ -1315,6 +1313,200 @@ class MidsurfaceTool(Tool):
         self.win.status(text.replace("\n", " "))      # il pannello è lungo: il messaggio può essere fuori vista
 
 
+class BeamTool(Tool):
+    """Estrai travi: da un solido allungato alla linea d'asse con il suo profilo.
+
+    Come in SpaceClaim: le travi con la stessa sezione condividono un profilo.
+    """
+    key, title, apply_text = "beams", "Estrai travi", "Crea travi"
+    hint = "Seleziona i solidi, o nessuno per usarli tutti: profili, tubi, barre."
+
+    def build(self):
+        """Ricerca, profili trovati, opzioni e tabella."""
+        self.slender = self.number("Snellezza minima", 3.0, 0, 1e4, 0.5, suffix="")
+        self.slender.setToolTip("Rapporto tra lunghezza e lato maggiore della sezione. I solidi più tozzi si saltano")
+        self.spread = self.number("Scarto di volume", 20.0, 0.1, 500, 5, suffix=" %")
+        self.spread.setToolTip("Differenza ammessa tra il solido e la trave: copre fori, intagli e piastre saldate")
+        find = QPushButton("Trova travi", toolTip="Facoltativo: per controllare prima di creare")
+        find.clicked.connect(self.find)
+        self.form.addRow(find)
+        self.list = QListWidget(toolTip="Casella: usa o escludi questo profilo. Clic: inquadra le travi")
+        self.list.setFixedHeight(80)
+        self.list.itemChanged.connect(self._checked)
+        self.list.itemClicked.connect(self._show)
+        self.form.addRow(self.list)
+        self.join = self.check("Collega gli assi delle travi a contatto", True)
+        self.join.setToolTip("Allunga o accorcia le estremità fino all'asse della trave vicina, nel nodo")
+        self.gap = self.number("Gioco massimo", 1.0, 0, 1e4, 0.5)
+        self.gap.setToolTip("Distanza entro cui due solidi si considerano a contatto e due assi si incontrano")
+        self.group = self.check("Raggruppa in un componente", True)
+        self.hide = self.check("Nascondi i solidi di partenza", True)
+        table = QPushButton("Esporta tabella CSV...", toolTip="Assi, orientamento e sezioni di tutte le travi del documento")
+        table.clicked.connect(self.export)
+        self.form.addRow(table)
+        # Righe trovate: [profilo, [(id corpo, shape, trave)], attiva].
+        self.rows: list[list] = []
+        self._scope: list[int] = []
+        self._busy = False
+
+    def activate(self):
+        """I corpi selezionati adesso sono quelli su cui lavorare."""
+        self.say()
+        self._scope = self.win.selection.bodies()
+        self.update_preview()
+
+    def _bodies(self) -> list:
+        """Solidi visibili della selezione corrente, di quella iniziale, o tutti."""
+        doc = self.win.doc
+        chosen = [b for b in map(doc.body, self.win.selection.bodies() or self._scope) if b] or doc.bodies()
+        return [b for b in chosen if doc.is_shown(b.id) and not query.is_surface(b.shape)]
+
+    def _search(self) -> list[tuple[str, str]]:
+        """Riempie `rows` e restituisce i corpi scartati con il motivo."""
+        args = self.slender.value(), self.spread.value() / 100
+        good, bad = [], []
+
+        def attempt(shape):
+            """Trave, oppure il testo dell'errore: si conserva anche quello."""
+            try:
+                return ops.extract_beam(shape, *args)
+            except ops.OpError as e:
+                return str(e)
+        for b in self._bodies():
+            r = b.topo.cached(("beam", *args), lambda: attempt(b.shape))
+            if isinstance(r, str):
+                bad.append((b.name, r))
+            else:
+                good.append((b.id, b.shape, beams.copy(r)))
+        sections = beams.share([x for _, _, x in good])
+        self.rows = [[s, [g for g in good if g[2].section is s], True] for s in sections]
+        return bad
+
+    @staticmethod
+    def _skipped(bad) -> str:
+        """Riassunto dei corpi scartati, al massimo tre per esteso."""
+        if not bad:
+            return ""
+        more = f" e altri {len(bad) - 3}" if len(bad) > 3 else ""
+        return "\nSaltati: " + "; ".join(f"{n} ({why})" for n, why in bad[:3]) + more + "."
+
+    def find(self):
+        """Cerca le travi e mostra gli assi, senza creare niente."""
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            bad = self._search()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.update_preview()
+        n = sum(len(r[1]) for r in self.rows)
+        text = (f"Travi trovate: {n}, profili: {len(self.rows)}." if n else "Nessuna trave trovata.") + self._skipped(bad)
+        self.say(text, bool(bad))
+        self.win.status(text.replace("\n", " "))
+
+    def _checked(self, item):
+        """Casella di una riga: usa o esclude le travi con quel profilo."""
+        if not self._busy:
+            self.rows[self.list.row(item)][2] = item.checkState() == Qt.Checked
+            self.update_preview()
+
+    def _show(self, item):
+        """Inquadra le travi di una riga."""
+        self.win.view.fit_refs([Ref(i, BODY) for i, _, _ in self.rows[self.list.row(item)][1]], margin=0.5)
+
+    def update_preview(self):
+        """Mostra gli assi trovati e aggiorna l'elenco dei profili."""
+        if self.win.tool is not self:
+            return
+        # Un corpo sparito, modificato o nascosto rende vecchia tutta la ricerca.
+        doc = self.win.doc
+        if any(doc.body(i) is None or doc.body(i).shape is not s or not doc.is_shown(i)
+               for _, found, _ in self.rows for i, s, _ in found):
+            self.rows = []
+        self._busy = True
+        self.list.clear()
+        for s, found, on in self.rows:
+            it = QListWidgetItem(f"{s.name}: {len(found)} trav{'e' if len(found) == 1 else 'i'}")
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            self.list.addItem(it)
+        self._busy = False
+        axes = [e for _, found, on in self.rows if on for _, _, b in found for e in b.edges()]
+        self.win.view.set_preview(lines=[compound(axes)] if axes else [])
+        self.button.setEnabled(bool(axes) or not self.rows and bool(self._bodies()))
+
+    def apply(self):
+        """Crea un corpo linea per ogni trave, con profilo e orientamento."""
+        doc, bad = self.win.doc, []
+        if not self.rows:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                bad = self._search()
+            finally:
+                QApplication.restoreOverrideCursor()
+        jobs = [(doc.body(i), s, beams.copy(b)) for _, found, on in self.rows if on for i, s, b in found]
+        if not jobs:
+            self.update_preview()
+            return self.say("Nessuna trave trovata." + self._skipped(bad), True)
+        made, info = [], {"moved": 0, "loose": 0}
+
+        def run():
+            """Collega gli assi, poi aggiunge le linee all'albero."""
+            items, folders = [b for _, _, b in jobs], {}
+            expected = None
+            if self.join.isChecked():
+                info["moved"], expected = beams.connect(items, [s for _, s, _ in jobs], self.gap.value())
+                lines = beams.wires(items)
+                info["loose"] = beams.groups(lines) - expected
+            else:
+                lines = [compound(b.edges()) for b in items]
+            for (b, _, beam), line in zip(jobs, lines):
+                beam.section.torsion        # calcolata qui, con il cursore di attesa
+                parent = doc.parent(b.id)
+                if self.group.isChecked():
+                    if parent.id not in folders:
+                        folders[parent.id] = Component("Travi")
+                        parent.children.append(folders[parent.id])
+                    parent = folders[parent.id]
+                # Il profilo sta anche nel nome: lo STEP non ha altro posto per conservarlo.
+                name = f"{b.name} ({beam.section.name})"
+                if any(n.name == name for n in doc.root.walk()):
+                    name = doc.unique_name(name + " - ")
+                made.append(doc.add_body(line, name, parent, color=b.color, material=b.material, beam=beam))
+                if self.hide.isChecked():
+                    b.visible = False
+        fills = [b.fill for _, _, b in jobs]
+        if not self.modify("Estrai travi", run):
+            return
+        self.rows, self._scope = [], []
+        self.win.selection.set([Ref(b.id, BODY) for b in made])
+        self.update_preview()
+        sections = len({id(b.beam.section) for b in made})
+        text = f"Travi create: {len(made)}, profili: {sections}."
+        if info["moved"]:
+            text += f" Estremità portate ai nodi: {info['moved']}."
+        worst = max(fills, key=lambda v: abs(v - 1))
+        if abs(worst - 1) > 5e-3:
+            text += f"\nVolume del solido rispetto alla trave: fino a {100 * (worst - 1):+.1f}% (fori, intagli, piastre)."
+        if info["loose"] > 0:
+            text += "\nAlcune travi si toccano ma i loro assi no: collegale nel solutore con un vincolo rigido."
+        text += self._skipped(bad)
+        self.say(text, bool(bad or info["loose"] > 0))
+        self.win.status(text.replace("\n", " "))
+
+    def export(self):
+        """Salva la tabella delle travi."""
+        if not any(b.beam for b in self.win.doc.bodies()):
+            return self.say("Il documento non contiene travi: creale prima.", True)
+        path, _ = QFileDialog.getSaveFileName(self.win, "Esporta tabella delle travi", "travi.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            n = save_beam_table(self.win.doc, path)
+        except OSError as e:
+            return self.say(f"Tabella non salvata: {e.strerror}.", True)
+        self.say(f"Tabella salvata: {n} travi.")
+
+
 TOOLS = [SelectTool, PullTool, MoveTool, FillTool, CombineTool, SplitTool, ShellTool, MirrorTool,
          PatternTool, SectionTool, MeasureTool, BoxTool, CylinderTool, ConeTool, SphereTool,
-         SimplifyTool, SmallFacesTool, DecomposeTool, MidsurfaceTool]
+         SimplifyTool, SmallFacesTool, DecomposeTool, MidsurfaceTool, BeamTool]

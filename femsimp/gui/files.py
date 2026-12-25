@@ -10,6 +10,7 @@ senza nomi. Qui serve XCAF per ricostruire l'albero dei componenti.
 """
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import zipfile
@@ -23,14 +24,15 @@ from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDF import TDF_Label, TDF_LabelSequence
 from OCP.TDataStd import TDataStd_Name
 from OCP.TDocStd import TDocStd_Document
-from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.XCAFDoc import (XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool,
                          XCAFDoc_ShapeTool)
+from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
 
-from .. import cadio
+from .. import beams, cadio
 from ..assembly import solids
 from .document import PALETTE, Body, Component, Document, NamedView, Ref
 
@@ -81,8 +83,9 @@ def split_bodies(shape) -> list:
 
     out = solids(shape) + [TopoDS.Shell_s(s) for s in free(TopAbs_SHELL, TopAbs_SOLID)]
     loose = [TopoDS.Face_s(f) for f in free(TopAbs_FACE, TopAbs_SHELL)]
-    if out and loose:
-        out.append(compound(loose))
+    lines = [TopoDS.Edge_s(e) for e in free(TopAbs_EDGE, TopAbs_FACE)]
+    # Le linee d'asse delle travi vanno tenute separate da solidi e superfici.
+    out += [compound(items) for items in (loose, lines) if items and (out or (loose and lines))]
     return out or [shape]
 
 
@@ -253,6 +256,19 @@ def _save_project(doc: Document, path: Path) -> None:
     Lo zip viene composto accanto alla destinazione e rinominato solo alla fine:
     se il salvataggio si interrompe, il file precedente resta intatto.
     """
+    sections: list = []        # profili delle travi: una copia sola anche se condivisi
+    xyz = lambda p: [p.X(), p.Y(), p.Z()]
+
+    def beam(b) -> dict | None:
+        """Versione JSON di una trave; il profilo è un indice in `sections`."""
+        if b is None:
+            return None
+        if b.section not in sections:
+            sections.append(b.section)
+        return {"section": sections.index(b.section), "up": xyz(b.up), "fill": b.fill,
+                "path": [[xyz(s[0]), xyz(s[1])] + ([xyz(s[2].Location()), xyz(s[2].Direction()), s[3]]
+                                                   if len(s) > 2 else []) for s in b.path]}
+
     def node(n) -> dict:
         """Versione JSON di un corpo o di un componente."""
         if isinstance(n, Component):
@@ -260,12 +276,13 @@ def _save_project(doc: Document, path: Path) -> None:
                     "children": [node(c) for c in n.children]}
         return {"type": "body", "id": n.id, "name": n.name, "visible": n.visible,
                 "color": list(n.color), "opacity": n.opacity, "material": n.material,
-                "thickness": n.thickness}
+                "thickness": n.thickness, "beam": beam(n.beam)}
 
     data = {"format": FORMAT, "tree": node(doc.root),
             "groups": [{"name": g.name, "refs": [list(r) for r in doc.group_refs(g)]}
                        for g in doc.groups],
             "views": [{"name": v.name, "camera": v.camera} for v in doc.views]}
+    data["sections"] = [{"name": s.name, "torsion": s.torsion} for s in sections]
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     with tempfile.TemporaryDirectory() as tmp, \
@@ -273,6 +290,8 @@ def _save_project(doc: Document, path: Path) -> None:
         z.writestr("document.json", json.dumps(data, indent=1, ensure_ascii=False))
         for b in doc.bodies():
             z.write(cadio.save(b.shape, Path(tmp) / f"{b.id}.brep"), f"bodies/{b.id}.brep")
+        for k, s in enumerate(sections):
+            z.write(cadio.save(s.face, Path(tmp) / f"s{k}.brep"), f"sections/{k}.brep")
     part.replace(path)
 
 
@@ -286,21 +305,37 @@ def _load_project(path: Path) -> Document:
         with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(path) as z:
             data = json.loads(z.read("document.json"))
 
+            def shape(name):
+                """Geometria di un file .brep dello zip."""
+                f = Path(tmp) / "shape.brep"
+                f.write_bytes(z.read(name))
+                return cadio.load(f)
+
+            # Assenti nei progetti più vecchi, come "beam" e "thickness" più sotto.
+            sections = [beams.make_section(shape(f"sections/{k}.brep"), s["name"])
+                        for k, s in enumerate(data.get("sections", []))]
+            for s, d in zip(sections, data.get("sections", [])):
+                s._torsion = d["torsion"]
+
+            def beam(d):
+                """Ricostruisce una trave dal JSON."""
+                path = [(gp_Pnt(*s[0]), gp_Pnt(*s[1])) if len(s) == 2 else
+                        (gp_Pnt(*s[0]), gp_Pnt(*s[1]), gp_Ax1(gp_Pnt(*s[2]), gp_Dir(*s[3])), s[4]) for s in d["path"]]
+                return beams.Beam(path, sections[d["section"]], gp_Dir(*d["up"]), d["fill"])
+
             def node(d):
                 """Ricostruisce un corpo o un componente dal JSON."""
                 if d["type"] == "component":
                     n = Component(d["name"], [node(c) for c in d["children"]], d["visible"])
                 else:
-                    f = Path(tmp) / f"{int(d['id'])}.brep"
-                    f.write_bytes(z.read(f"bodies/{int(d['id'])}.brep"))
-                    n = Body(d["name"], cadio.load(f), tuple(d["color"]), d["opacity"],
+                    n = Body(d["name"], shape(f"bodies/{int(d['id'])}.brep"), tuple(d["color"]), d["opacity"],
                              d["visible"], d["material"],
-                             d.get("thickness", 0.0))      # assente nei progetti più vecchi
+                             d.get("thickness", 0.0), beam(d["beam"]) if d.get("beam") else None)
                 ids[d["id"]] = n.id
                 return n
 
             doc.root = node(data["tree"])
-    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+    except (zipfile.BadZipFile, KeyError, ValueError, IndexError) as e:
         raise cadio.CadIOError(f"Progetto non leggibile: {path}") from e
     doc.active = doc.root.id
     for g in data["groups"]:
@@ -309,3 +344,27 @@ def _load_project(path: Path) -> Document:
     return doc
 
 
+def save_beam_table(doc: Document, path) -> int:
+    """Scrive la tabella delle travi in CSV; restituisce il numero di travi.
+
+    Una riga per tratto. Né STEP né BREP conservano sezione e orientamento: con
+    questa tabella si riportano nel programma di calcolo. Separatore ";" e
+    virgola decimale, il formato che Excel in italiano apre direttamente.
+    """
+    head = ["Trave", "Profilo", "Materiale", "Tratto", "X1", "Y1", "Z1", "X2", "Y2", "Z2", "Xm", "Ym", "Zm",
+            "Lunghezza", "zx", "zy", "zz", "Area", "Iyy", "Izz", "Iyz", "J"]
+    found = [b for b in doc.bodies() if b.beam]
+    if not found:
+        raise cadio.CadIOError("Il documento non contiene travi.")
+    text = lambda v: v if isinstance(v, str) else f"{round(v, 6) + 0.0:.10g}".replace(".", ",")
+    # utf-8-sig: senza la firma iniziale Excel sbaglia "×" e "Ø".
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        out = csv.writer(f, delimiter=";")
+        out.writerow(head)
+        for b in found:
+            s = b.beam.section
+            for k, (a, m, c, size, z) in enumerate(b.beam.stations(), 1):
+                out.writerow([text(v) for v in (
+                    b.name, s.name, b.material, k, *(q for p in (a, c, m) for q in (p.X(), p.Y(), p.Z())), size,
+                    z.X(), z.Y(), z.Z(), s.area, s.iyy, s.izz, s.iyz, s.torsion)])
+    return len(found)

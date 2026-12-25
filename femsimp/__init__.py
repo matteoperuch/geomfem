@@ -9,6 +9,8 @@ Il pacchetto è organizzato come una pipeline di moduli indipendenti:
     defeature  rimozione delle feature e unione delle facce
     assembly   contatti tra corpi e imprint per gli assiemi
     midsurface superfici medie delle parti sottili, per elementi shell
+    beams      estrazione di travi: asse, profilo, nodi
+    profiles   nome e costante di torsione delle sezioni
     thinwalls  scomposizione di profili e travi saldate in elementi sottili
     mesh       mesh tetraedrica di confronto con Gmsh
     pipeline   orchestrazione dei passi e costruzione del report

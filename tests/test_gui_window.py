@@ -238,6 +238,41 @@ def test_decompose_tool(window):
     assert [b.name for b in window.doc.bodies()] == ["IPE"]
 
 
+def test_beam_tool(window):
+    """Estrai travi: due profili collegati, vista delle sezioni, spostamento e annulla."""
+    from make_thin import block
+    doc = Document()
+    doc.add_body(block(0, 0, 0, 40, 40, 1000), "Colonna")
+    doc.add_body(block(40, 0, 940, 800, 40, 1000), "Trave")
+    doc.add_body(block(-50, -50, -10, 90, 90, 0), "Piastra")
+    window._load(doc)
+    window.set_tool("beams")
+    window.tool.find()
+    assert [len(r[1]) for r in window.tool.rows] == [1, 1]
+    assert "Piastra" in window.tool.message.text()
+    window.tool.apply()
+    made = [b for b in window.doc.bodies() if b.beam]
+    assert [b.name for b in made] == ["Colonna (Rettangolo 40×40)", "Trave (Rettangolo 60×40)"]
+    assert [round(b.beam.length, 6) for b in made] == [970, 780]
+    assert window.doc.bodies()[0].visible is False
+    assert dict(query.properties(BODY, made[1].shape, beam=made[1].beam))["Sezione"][0] == ("Profilo", "Rettangolo 60×40")
+    window.actions_["sections"].trigger()
+    assert len(window.view._sections) == 2
+    window.selection.set([Ref(made[1].id, BODY)])
+    window.set_tool("move")
+    window.tool.d[0].setValue(100)
+    window.tool.apply()
+    moved = window.doc.body(made[1].id)
+    assert moved.beam.path[0][0].X() == pytest.approx(120)
+    assert query.bbox(moved.shape)[0] == pytest.approx(120, abs=1e-3)
+    window.actions_["undo"].trigger()
+    assert window.doc.body(made[1].id).beam.path[0][0].X() == pytest.approx(20)
+    window.actions_["sections"].trigger()
+    assert not window.view._sections
+    window.actions_["undo"].trigger()
+    assert len(window.doc.bodies()) == 3
+
+
 def test_views(window, box):
     """Vista standard, vista salvata e ritorno alla precedente."""
     v = window.view

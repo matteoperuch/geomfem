@@ -72,6 +72,8 @@ class StructureTree(QTreeWidget):
         def add(node, parent):
             """Aggiunge la riga del nodo e quelle dei suoi figli."""
             it = QTreeWidgetItem(parent, [node.name])
+            if getattr(node, "beam", None):
+                it.setToolTip(0, f"Trave, profilo {node.beam.section.name}")
             it.setData(0, ID, node.id)
             flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable | Qt.ItemIsUserCheckable
             if node is not doc.root:
@@ -498,7 +500,7 @@ class PropertiesPanel(QTreeWidget):
                 self._body(b, [doc.body(i) for i in self.win.selection.bodies()])
             else:
                 self._section("Corpo", [("Nome", b.name)])
-            for name, rows in query.properties(r.kind, doc.shape_of(r), b.material, b.thickness):
+            for name, rows in query.properties(r.kind, doc.shape_of(r), b.material, b.thickness, b.beam):
                 self._section(name, rows)
         self.expandAll()
         self._busy = False
@@ -543,8 +545,8 @@ class PropertiesPanel(QTreeWidget):
         mat.setCurrentText(b.material)
         mat.activated.connect(lambda _: self._set(group, "material", mat.currentText()))
         row("Materiale", mat)
-        if query.is_surface(b.shape):
-            sheets = [x for x in group if query.is_surface(x.shape)]
+        if query.is_surface(b.shape) and not query.is_line(b.shape):
+            sheets = [x for x in group if query.is_surface(x.shape) and not query.is_line(x.shape)]
             t = Number(b.thickness, 0, 1e6)
             t.setToolTip("Spessore della parete rappresentata da questa superficie")
             # editingFinished arriva anche quando il campo perde il fuoco senza modifiche.

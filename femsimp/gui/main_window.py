@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QDockWidget, QFileDia
                                QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QToolButton, QVBoxLayout, QWidget)
 
+from OCP.gp import gp_Trsf
+
 from .. import __version__, defeature, heal
 from ..cadio import CadIOError
 from . import files, ops, query, tools
@@ -156,6 +158,8 @@ class MainWindow(QMainWindow):
             self.actions_[key] = a
 
         # Ripara e prepara
+        A("sections", "Mostra\nsezioni", "sections", V.set_sections, None,
+          "Disegna le travi con il loro profilo, oltre alla linea d'asse", True)
         A("heal", "Ripara\ngeometria", "heal", self.heal, None, "Corregge i difetti e ricostruisce i solidi")
         A("merge", "Unisci\nfacce", "merge", self.merge_faces, None, "Unisce le facce complanari e gli spigoli allineati")
         A("check", "Controlla\ngeometria", "check", self.check_geometry, None, "Verifica la validità di ogni corpo")
@@ -206,6 +210,7 @@ class MainWindow(QMainWindow):
             "Prepara",
             G("Semplifica").large(a["simplify"], a["fill"], a["merge"]),
             G("Parti sottili").large(a["decompose"], a["midsurface"]),
+            G("Travi").large(a["beams"], a["sections"]),
             G("Analisi").large(soon("Imprint", "imprint", "Per ora dalla riga di comando: --imprint"),
                                soon("Volume\nfluido", "fluid")),
             G("Gruppi").large(a["group"]))
@@ -512,9 +517,7 @@ class MainWindow(QMainWindow):
             for b in self._clipboard:
                 # Copia vera della geometria: due corpi con le stesse facce
                 # confonderebbero selezione e gruppi.
-                shape = ops.translate(b.shape, 0, 0, 0)
-                new.append(self.doc.add_body(shape, self.doc.unique_name(b.name + "_"), color=b.color,
-                                             opacity=b.opacity, material=b.material))
+                new.append(self.doc.add_copy(b, gp_Trsf()))
         self.modify("Incolla", run)
         self.selection.set([Ref(b.id, BODY) for b in new])
 
