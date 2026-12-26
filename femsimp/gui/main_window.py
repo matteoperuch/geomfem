@@ -188,9 +188,10 @@ class MainWindow(QMainWindow):
                 a["orbit"], a["pan"], a["zoom"]).small(a["fit"], a["prev"], a["next"], text=False),
             G("Schizzo").large(a["sketch"]).small(
                 a["line"], a["rect"], a["circle"], text=False).small(
-                a["arc"], a["spline"], a["sketch_edit"], text=False),
-            G("Modifica").large(a["select"], a["pull"], a["move"], a["fill"]),
-            G("Interseca").large(a["combine"], a["split"]).small(soon("Proietta", "project"), a["section"]),
+                a["arc"], a["spline"], a["sketch_edit"], text=False).small(
+                a["sketch_offset"], a["sketch_trim"], a["sketch_fillet"], text=False),
+            G("Modifica").large(a["select"], a["pull"], a["move"], a["fill"], a["split"]),
+            G("Interseca").large(a["combine"]).small(soon("Proietta", "project"), a["section"]),
             G("Crea").small(a["shell"], a["mirror"], a["pattern"]),
             G("Inserisci").small(a["insert"], a["box"], a["cylinder"], a["cone"], a["sphere"]))
         r.page(

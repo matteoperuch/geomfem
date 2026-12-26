@@ -26,8 +26,8 @@ python -m femsimp.gui examples/assieme.step
 | Gruppi e Viste | selezioni con nome; viste standard, viste salvate, precedente e successiva |
 | Opzioni | parametri dello strumento attivo, ripetuti come icone accanto alla vista |
 | Proprietà | nome, colore, opacità, materiale, volume, massa, ingombro, dati di facce e spigoli |
-| Schizzo | piano globale o faccia piana; linee, rettangoli, cerchi, archi e spline con quote e agganci; Tira trasforma un profilo chiuso in un solido, un'aggiunta o un taglio |
-| Strumenti | Tira, Sposta, Riempi, Combina, Dividi, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, Facce piccole, Scomponi (profili e travi saldate), Superficie media (top, middle, bottom), Estrai travi (asse, profilo e nodi), primitive |
+| Schizzo | piano globale o faccia piana; linee, rettangoli, cerchi, archi e spline con quote e agganci; Offset, Taglia e Raccorda; Tira trasforma un profilo chiuso in un solido, un'aggiunta o un taglio |
+| Strumenti | Tira, Sposta, Riempi, Dividi (corpi, facce e lati), Combina, Svuota, Specchio, Serie lineare, Sezione, Misura, Semplifica, Facce piccole, Scomponi (profili e travi saldate), Superficie media (top, middle, bottom), Estrai travi (asse, profilo e nodi), primitive |
 | File | apre STEP, BREP e `.femcad`; il formato `.femcad` conserva anche gruppi e viste |
 
 I pulsanti col bordo tratteggiato sono segnaposto: Proietta, Interferenze, Facce mancanti, Cuci, Spigoli piccoli, Imprint, Volume fluido.
@@ -50,7 +50,8 @@ I test della finestra richiedono uno schermo; su Linux senza schermo: `xvfb-run 
 | `examples/make_sample.py` | genera il pezzo di prova `bracket.step` |
 | `tests/test_pipeline.py` | test della pipeline |
 | `tests/test_midsurface.py` | test delle superfici medie, con le aree attese |
-| `tests/test_sketch.py` | test dello schizzo: regioni, quote, estrusione e salvataggio |
+| `tests/test_sketch.py` | test dello schizzo: regioni, quote, offset, taglio, raccordo, estrusione e salvataggio |
+| `tests/test_split.py` | test di Dividi su corpi, facce e lati |
 | `tests/test_beams.py` | test dell'estrazione delle travi, contro formule e tabelle |
 | `tests/test_thinwalls.py` | test della scomposizione, con i volumi attesi |
 | `tests/test_gui_core.py` | test del modello dati e delle operazioni dell'interfaccia |

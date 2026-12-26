@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 
 from OCP.AIS import (AIS_Manipulator, AIS_ManipulatorObjectSequence, AIS_MM_Rotation,
                      AIS_MM_Scaling, AIS_MM_Translation, AIS_MM_TranslationPlane)
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeVertex
 from OCP.gp import gp_Ax1, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from .. import beams, midsurface as ms, thinwalls
@@ -594,36 +594,160 @@ class CombineTool(Tool):
 
 
 class SplitTool(PlaneTool):
-    """Divide i corpi con un piano."""
-    key, title, apply_text = "split", "Dividi corpo", "Dividi"
-    whole_bodies = True
-    hint = "Seleziona i corpi da dividere e posiziona il piano di taglio."
+    """Divide corpi, facce o lati."""
+    key, title, apply_text = "split", "Dividi", "Dividi"
+    hint = ("Scegli cosa dividere e con che cosa. Con Superficie: seleziona ciò che va diviso, poi "
+            "Ctrl + clic sulla faccia, sulla superficie o sullo schizzo che taglia.")
 
     def build(self):
-        """Piano di taglio."""
+        """Oggetto, taglio e posizione; restano visibili solo i campi che servono."""
+        self.what = self.choice("Dividi", [("Corpo", BODY, "body"), ("Faccia", FACE, "face"), ("Lato", EDGE, "edge")],
+                                guide=True)
+        self.how = self.choice("Con", [("Piano", "plane", "split"), ("Superficie", "surface", "midsurface")], guide=True)
         self.plane_fields()
         self.axis.currentIndexChanged.connect(lambda _: self.center_plane())
+        self.extend = self.check("Prolunga la superficie", True)
+        self.where = self.choice("Posizione", [("Parti uguali", "parts", None), ("Percentuale", "ratio", None),
+                                               ("Distanza", "length", None)])
+        self.parts = self.integer("Parti", 2, 2, 1000)
+        self.ratio = self.number("Percentuale", 50.0, 0.0, 100.0, 5.0, " %")
+        self.dist = self.number("Distanza", 10.0, 0.0)
+        self.flip = self.check("Misura dall'altro estremo")
+
+    @property
+    def whole_bodies(self) -> bool:
+        """Solo il taglio di corpi con un piano ragiona per corpi interi."""
+        return self.what.currentData() == BODY and self.how.currentData() == "plane"
+
+    def _show_fields(self):
+        """Nasconde i campi che non riguardano la scelta corrente."""
+        edge, plane = self.what.currentData() == EDGE, self.how.currentData() == "plane"
+        at = self.where.currentData()
+        for w, on in ((self.how, not edge), (self.axis, not edge and plane), (self.pos, not edge and plane),
+                      (self.extend, not edge and not plane), (self.where, edge), (self.parts, edge and at == "parts"),
+                      (self.ratio, edge and at == "ratio"), (self.dist, edge and at == "length"),
+                      (self.flip, edge and at != "parts")):
+            self.form.setRowVisible(w, on)
+
+    def _usable(self, body) -> bool:
+        """Schizzi e travi hanno dati propri che una divisione della shape lascerebbe indietro."""
+        return body.sketch is None and body.beam is None
+
+    def _targets(self) -> list:
+        """Ciò che va diviso: corpi, oppure riferimenti a facce o lati."""
+        doc, sel, what = self.win.doc, self.win.selection.refs, self.what.currentData()
+        # Con una superficie l'ultimo elemento selezionato è il taglio. Una faccia
+        # sola vale per tutti e due: divide il suo stesso corpo.
+        if what != EDGE and self.how.currentData() == "surface":
+            alone = what == BODY and len(sel) == 1 and sel[0].kind == FACE and self._usable(doc.body(sel[0].body))
+            sel = sel if alone else sel[:-1]
+        if what == BODY:
+            return [b for b in map(doc.body, dict.fromkeys(r.body for r in sel)) if self._usable(b)]
+        return [r for r in sel if r.kind == what and self._usable(doc.body(r.body))]
+
+    def _cutter(self, shape):
+        """Superficie di taglio per una shape; OpError se la selezione non ne indica una."""
+        if self.how.currentData() == "plane":
+            return ops.cutting_plane(shape, *self.plane())
+        doc, sel = self.win.doc, self.win.selection.refs
+        r = sel[-1] if sel else None
+        b = doc.body(r.body) if r else None
+        if b and b.sketch:
+            return ops.curtain(b.shape, b.sketch.normal, shape)
+        if r and r.kind == FACE:
+            f = doc.shape_of(r)
+            return ops.extended(f, shape) if self.extend.isChecked() else f
+        if r and r.kind == BODY and query.is_surface(b.shape) and not query.is_line(b.shape):
+            return b.shape
+        raise ops.OpError("Dividi: come taglio scegli una faccia, un corpo superficie o uno schizzo.")
+
+    def _points(self) -> dict:
+        """Punti di divisione dei lati scelti, per corpo."""
+        at = self.where.currentData()
+        value = {"parts": self.parts, "ratio": self.ratio, "length": self.dist}[at].value()
+        out: dict = {}
+        for r in self._targets():
+            out.setdefault(r.body, []).extend(
+                ops.edge_points(self.win.doc.shape_of(r), at, value, self.flip.isChecked()))
+        return out
+
+    def center_plane(self) -> None:
+        """Il piano parte dal centro di ciò che si divide."""
+        if self.what.currentData() != FACE or not self.win.selection.of(FACE):
+            return super().center_plane()
+        b = [query.bbox(self.win.doc.shape_of(r)) for r in self.win.selection.of(FACE)]
+        i = "XYZ".index(self.axis.currentData())
+        self.pos.setValue(round((min(x[i] for x in b) + max(x[i + 3] for x in b)) / 2, 3))
 
     def selection_changed(self):
-        """Il piano parte dal centro della selezione."""
-        self.button.setEnabled(bool(self.bodies()))
+        """Riporta il piano al centro della selezione."""
         self.center_plane()
         self.update_preview()
 
+    def update_preview(self):
+        """Mostra il piano, la superficie prolungata o i punti sul lato."""
+        self._show_fields()
+        view, what, targets = self.win.view, self.what.currentData(), self._targets()
+        self.button.setEnabled(bool(targets))
+        self.say()
+        view.set_preview()
+        if what == EDGE:
+            try:
+                points = [p for ps in self._points().values() for p in ps]
+            except ops.OpError as e:
+                return self.say(str(e), True)
+            if points:
+                view.set_preview(lines=[compound([BRepBuilderAPI_MakeVertex(p).Vertex() for p in points])],
+                                 rgb=theme.PREVIEW_CUT)
+            return
+        if self.how.currentData() == "plane":
+            return super().update_preview()
+        if not self.win.selection.refs:
+            return
+        try:
+            first = targets[0] if targets else None
+            cutter = self._cutter(first.shape if what == BODY else self.win.doc.shape_of(first)) if first else None
+        except ops.OpError as e:
+            return self.say(str(e), True)
+        if cutter is None:
+            return self.say("Ora Ctrl + clic sulla superficie che taglia.")
+        names = ", ".join(b.name for b in targets) if what == BODY else f"{len(targets)} facc{'ia' if len(targets) == 1 else 'e'}"
+        last = self.win.doc.body(self.win.selection.refs[-1].body)
+        self.say(f"Da dividere: {names}\nTaglio: {last.name}")
+        near = first.shape if what == BODY else self.win.doc.body(first.body).shape
+        view.set_preview([(ops.around(cutter, near), theme.HOVER)])
+
     def apply(self):
         """Il corpo originale diventa il primo pezzo, gli altri si aggiungono accanto."""
-        doc, bodies = self.win.doc, self.bodies()
-        if not bodies:
-            return self.say("Seleziona almeno un corpo.", True)
+        doc, what, targets = self.win.doc, self.what.currentData(), self._targets()
+        if not targets:
+            return self.say("Seleziona " + {BODY: "almeno un corpo.", FACE: "almeno una faccia.",
+                                            EDGE: "almeno un lato."}[what], True)
 
-        def run():
+        def bodies():
             """Divide ogni corpo selezionato."""
-            for b in bodies:
-                first, *rest = ops.split(b.shape, *self.plane())
+            # Il taglio si calcola prima: la faccia che lo definisce può stare sul corpo da dividere.
+            cuts = [(b, self._cutter(b.shape)) for b in targets]
+            for b, cutter in cuts:
+                first, *rest = ops.split_body(b.shape, cutter)
                 b.shape = first
                 for s in rest:
-                    doc.add_body(s, doc.unique_name(b.name + "_"), doc.parent(b.id), material=b.material)
-        self.modify("Dividi corpo", run)
+                    doc.add_body(s, doc.unique_name(b.name + "_"), doc.parent(b.id), material=b.material,
+                                 thickness=b.thickness, opacity=b.opacity)
+
+        def faces():
+            """Divide le facce di ogni corpo in una volta sola."""
+            cuts = [(doc.body(i), self._cutter(doc.body(i).shape)) for i in dict.fromkeys(r.body for r in targets)]
+            for b, cutter in cuts:
+                b.shape = ops.split_faces(b.shape, [r.index for r in targets if r.body == b.id], cutter)
+
+        def edges():
+            """Aggiunge i vertici ai lati."""
+            for i, points in self._points().items():
+                doc.body(i).shape = ops.split_edges(doc.body(i).shape, points)
+
+        if self.modify("Dividi", {BODY: bodies, FACE: faces, EDGE: edges}[what]):
+            self.say("Diviso.")
 
 
 class ShellTool(Tool):

@@ -16,10 +16,11 @@ per usare l'interfaccia.
     document     modello dati: albero dei componenti, corpi, gruppi, annulla
     files        apertura e salvataggio (STEP con nomi e colori, BREP, .femcad)
     sketch       schizzo 2D: curve su un piano e regioni chiuse che ne risultano
+    sketch_ops   taglio, raccordo e offset delle curve di uno schizzo
     ops          operazioni di modellazione sui solidi
     query        misure e descrizione di facce, spigoli e vertici
     power        Power Selection: ricerca di geometria simile
 
-I moduli document, files, sketch, ops, query e power non dipendono da Qt: si possono
+I moduli document, files, sketch, sketch_ops, ops, query e power non dipendono da Qt: si possono
 usare e testare senza aprire finestre.
 """

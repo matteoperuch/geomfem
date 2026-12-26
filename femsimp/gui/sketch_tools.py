@@ -18,7 +18,7 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Dir, gp_Pnt
 
-from . import query, sketch as sk
+from . import query, sketch as sk, sketch_ops as so, theme
 from .document import EDGE, FACE, VERTEX
 from .files import compound
 from .sketch import Sketch
@@ -277,6 +277,24 @@ class SketchTool(Tool):
             p = round(round(p[0] / k) * k, 9), round(round(p[1] / k) * k, 9)
         name = "" if u is None and v is None else "Allineato"
         return (p[0] if u is None else u, p[1] if v is None else v), name
+
+    def raw(self, x, y) -> tuple | None:
+        """Punto del piano sotto il cursore, senza agganci."""
+        s = self.win.session.data
+        p = self.win.view.on_plane(x, y, s.axes())
+        return s.to_plane(p)[0] if p else None
+
+    def under(self, x, y) -> tuple | None:
+        """Curva sotto il cursore: (indice, punto sulla curva)."""
+        p = self.raw(x, y)
+        near = self.win.session.data.nearest(p) if p else None
+        return (near[0], near[2]) if near and near[1] <= SNAP_PIXELS * self.win.view.pixel_size() else None
+
+    def outline(self, curves, rgb=theme.SKETCH, label="", at=None):
+        """Evidenzia delle curve."""
+        s = self.win.session.data
+        self.win.view.set_preview(lines=[compound([s.edge(c) for c in curves])] if curves else [],
+                                  label=label, at=s.to_world(at) if at else None, rgb=rgb)
 
     # ------------------------------------------------------------- mouse
     def hover(self, x, y):
@@ -617,10 +635,8 @@ class SketchEditTool(SketchTool):
 
     def _curve_at(self, x, y) -> int | None:
         """Curva sotto il cursore."""
-        s = self.win.session.data
-        p = self.win.view.on_plane(x, y, s.axes())
-        near = s.nearest(s.to_plane(p)[0]) if p else None
-        return near[0] if near and near[1] <= SNAP_PIXELS * self.win.view.pixel_size() else None
+        found = self.under(x, y)
+        return found[0] if found else None
 
     def _show_dims(self):
         """Mostra le quote dell'unica curva scelta."""
@@ -773,5 +789,202 @@ class SketchEditTool(SketchTool):
         """Qui i clic scelgono, non aggiungono punti."""
 
 
-TOOLS = [SketchPlaneTool, LineTool, RectTool, CircleTool, ArcTool, SplineTool, SketchEditTool]
+class OffsetTool(SketchTool):
+    """Curve parallele a quelle già disegnate."""
+    key, title = "sketch_offset", "Offset"
+    hint = "Clic su una curva, poi sposta il cursore dal lato voluto e clicca di nuovo, o scrivi la distanza."
+
+    def fields(self):
+        """Distanza, estensione alla catena e forma degli angoli."""
+        self.d = self.dimension("Distanza")
+        self.corners = self.choice("Angoli", [("Vivi", True, "rect"), ("Arrotondati", False, "round")], guide=True)
+        self.whole = self.check("Catena collegata", True)
+        self.items: list = []
+
+    def hover(self, x, y):
+        """Prima del clic evidenzia la catena, poi mostra l'offset."""
+        if self.pts:
+            return super().hover(x, y)
+        found = self.under(x, y)
+        s = self.win.session.data
+        self.items = [] if found is None else so.chain(s, found[0]) if self.whole.isChecked() else [(found[0], False)]
+        self.outline([s.curves[k] for k, _ in self.items])
+
+    def point(self, x, y, add=False):
+        """Primo clic: sceglie le curve. Secondo: conferma."""
+        self.hover(x, y)
+        if self.pts:
+            if self.cur is not None:
+                self.accept()
+        elif self.items:
+            self.pts = [self.under(x, y)[1]]
+            self.cur = None
+
+    def locate(self, x, y):
+        """Come negli altri strumenti, ma il clic sulla curva non è un punto a cui allinearsi."""
+        kept, self.pts = self.pts, []
+        try:
+            return super().locate(x, y)
+        finally:
+            self.pts = kept
+
+    def _distance(self, p) -> float:
+        """Distanza con segno: quota bloccata, punto agganciato, oppure valore tondo."""
+        d, way = so.side(self.win.session.data, self.items, p)
+        if self.round.isChecked() and not self._name:
+            k = self.step()
+            d = round(d / k) * k
+        return way * self.value(self.d, d)
+
+    def curves(self, pts):
+        """Offset dalla parte del cursore."""
+        d = self._distance(pts[-1])
+        if abs(d) <= sk.TOL:
+            return []
+        try:
+            out = so.offset(self.win.session.data, self.items, d, self.corners.currentData())
+        except so.SketchError as e:
+            self.say(str(e), True)
+            return []
+        self.say()
+        return out
+
+    def measure(self, pts):
+        """Distanza."""
+        d = abs(self._distance(pts[-1]))
+        self.show_value(self.d, d)
+        return f"{d:.4g} mm"
+
+
+class TrimTool(SketchTool):
+    """Taglia: cancella il tratto di curva tra due intersezioni."""
+    key, title, apply_text = "sketch_trim", "Taglia", "Fine"
+    hint = "Clic sul tratto da cancellare: sparisce fino alle intersezioni vicine, o fino all'estremo della curva."
+
+    def hover(self, x, y):
+        """Mostra in rosso il tratto che sparirebbe."""
+        found, s = self.under(x, y), self.win.session.data
+        self.outline([so.segment(s, *found)[0]] if found else [], theme.PREVIEW_CUT)
+
+    def point(self, x, y, add=False):
+        """Cancella il tratto cliccato."""
+        found, s = self.under(x, y), self.win.session.data
+        if found:
+            error = self.win.session.commit("Taglia", so.trim(s, *found))
+            self.reset()
+            self.say(error or "", bool(error))
+            self.hover(x, y)
+
+    def drag_start(self, x, y, ref):
+        """Un clic con la mano poco ferma vale come clic."""
+        self.point(x, y)
+        return True
+
+    def drag_move(self, x, y):
+        """Trascinando non si cancella altro."""
+
+    def drag_end(self):
+        """Il tratto è già stato cancellato."""
+
+    def refresh(self):
+        """Non c'è una curva in costruzione da disegnare."""
+
+
+class FilletTool(SketchTool):
+    """Raccorda due curve con un arco."""
+    key, title, apply_text = "sketch_fillet", "Raccorda", "Fine"
+    hint = "Scrivi il raggio, poi clicca un vertice, oppure le due curve sulla parte da conservare."
+
+    def fields(self):
+        """Raggio: resta lo stesso per i raccordi successivi."""
+        self.r = self.number("Raggio", 0.0, 0.0)
+        self.r.valueChanged.connect(lambda _: setattr(self, "_auto", False))
+        self.dims = [self.r]
+        self._auto = True           # finché non lo si scrive, il raggio si adatta alla scala della vista
+        self.first: tuple | None = None
+
+    def activate(self):
+        """Propone un raggio proporzionato a ciò che si vede."""
+        super().activate()
+        if self._auto:
+            self.r.setValue(5 * self.step())
+            self._auto = True
+
+    def reset(self, pts=()):
+        """Dimentica la prima curva scelta."""
+        self.first = None
+        super().reset()
+
+    def _target(self, x, y) -> tuple | None:
+        """Curve da raccordare sotto il cursore: (i, k, punti cliccati)."""
+        s, p = self.win.session.data, self.raw(x, y)
+        if p is None:
+            return None
+        if self.first is None:
+            c = so.corner(s, p, 1.5 * SNAP_PIXELS * self.win.view.pixel_size())
+            return (c[1], c[2], (c[0], c[0])) if c else None
+        found = self.under(x, y)
+        return (self.first[0], found[0], (self.first[1], found[1])) if found and found[0] != self.first[0] else None
+
+    def hover(self, x, y):
+        """Anteprima del raccordo, o evidenza della curva che si sta per scegliere."""
+        s, target = self.win.session.data, self._target(x, y)
+        self.say()
+        if target:
+            try:
+                arc = so.fillet(s, *target[:2], self.r.value(), target[2])[1]
+                return self.outline([arc], label=f"R {self.r.value():.4g} mm", at=arc[3])
+            except so.SketchError as e:
+                self.say(str(e), True)
+        found = self.under(x, y)
+        chosen = [k for k in (self.first and self.first[0], found and found[0]) if k is not None]
+        self.outline([s.curves[k] for k in dict.fromkeys(chosen)])
+
+    def point(self, x, y, add=False):
+        """Vertice: raccorda subito. Curva: la prima si ricorda, la seconda conclude."""
+        s, target = self.win.session.data, self._target(x, y)
+        if target is None:
+            self.first = self.under(x, y)
+            return self.hover(x, y)
+        try:
+            new = so.fillet(s, *target[:2], self.r.value(), target[2])[0]
+        except so.SketchError as e:
+            return self.say(str(e), True)
+        error = self.win.session.commit("Raccorda", new)
+        self.reset()
+        self.outline([])
+        self.say(error or "", bool(error))
+
+    def drag_start(self, x, y, ref):
+        """Un clic con la mano poco ferma vale come clic."""
+        self.point(x, y)
+        return True
+
+    def drag_move(self, x, y):
+        """Il raggio si scrive, non si trascina."""
+
+    def drag_end(self):
+        """Il raccordo è già stato fatto."""
+
+    def apply(self):
+        """Invio nel campo del raggio torna alla vista; altrimenti chiude lo schizzo."""
+        if self.r.hasFocus():
+            self.win.view.setFocus()
+        else:
+            super().apply()
+
+    def cancel(self):
+        """Esc: prima dimentica la curva scelta, poi chiude lo schizzo."""
+        if self.first is None:
+            return False
+        self.reset()
+        self.outline([])
+        return True
+
+    def refresh(self):
+        """L'anteprima dipende dalla posizione del cursore: la disegna `hover`."""
+
+
+TOOLS = [SketchPlaneTool, LineTool, RectTool, CircleTool, ArcTool, SplineTool, SketchEditTool,
+         OffsetTool, TrimTool, FilletTool]
 

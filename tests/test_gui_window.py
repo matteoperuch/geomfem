@@ -360,3 +360,61 @@ def test_sketch_dimensions_undo_and_edit(window, box):
     assert window.session.data.curves == ()
     window.escape()
     assert window.tool.key == "select" and window.session.empty is None
+
+
+def test_sketch_offset_trim_and_fillet(window, box):
+    """I tre comandi con il mouse su un rettangolo tagliato da una linea."""
+    window.set_tool("rect")
+    _click(window, *_at(window, 0, 0))
+    _click(window, *_at(window, 8, 6))
+    window.set_tool("line")
+    _click(window, *_at(window, 4, -2))
+    _click(window, *_at(window, 4, 8))
+    window.set_tool("sketch_trim")
+    _click(window, *_at(window, 4, 7))
+    _click(window, *_at(window, 4, -1))
+    line = window.session.data.curves[-1]
+    assert math.dist(*line[1:]) == pytest.approx(6)
+    _click(window, *_at(window, 4, 3))
+    assert len(window.session.data.curves) == 4
+    window.set_tool("sketch_fillet")
+    window.tool.r.setValue(2)
+    _click(window, *_at(window, 8, 6))
+    assert window.session.data.curves[-1][0] == "arc"
+    window.set_tool("sketch_offset")
+    _click(window, *_at(window, 4, 0))
+    _event(window, QEvent.MouseMove, *_at(window, 4, -2), Qt.NoButton, Qt.NoButton)
+    window.tool.d.setValue(1)
+    window.tool.apply()
+    sketch = next(b for b in window.doc.bodies() if b.sketch)
+    # Tra i due contorni: perimetro per 1, più i tre angoli vivi e il quarto di cerchio.
+    ring = (28 - 4 + math.pi) + 3 + math.pi / 4
+    got = sorted(query.area(sketch.topo.sub(FACE, i)) for i in range(1, sketch.topo.count(FACE) + 1))
+    assert got == pytest.approx(sorted([ring, 48 - (4 - math.pi)]), rel=1e-5)
+
+
+def test_split_tool(window, box):
+    """Corpo con un piano, faccia con una superficie di un altro corpo, lato in parti uguali."""
+    window.set_tool("split")
+    t = window.tool
+    _click(window, *_pixel(window, 0, 0, 20))
+    t.apply()
+    assert [round(query.volume(b.shape)) for b in window.doc.bodies()] == [4000, 4000]
+    window.actions_["undo"].trigger()
+    other = window.doc.add_body(ops.cylinder(6, 5, at=(0, 0, 40)), "Cilindro")
+    side = next(i for i in range(1, 4) if query.surface(other.topo.sub(FACE, i))["type"] == "Cilindro")
+    window.refresh()
+    t.what.setCurrentIndex(1)
+    t.how.setCurrentIndex(1)
+    _click(window, *_pixel(window, 7, 7, 20))
+    window.selection.add([Ref(other.id, FACE, side)])
+    t.apply()
+    assert window.doc.body(box.id).topo.count(FACE) == 7
+    t.what.setCurrentIndex(2)
+    window.selection.set([Ref(box.id, EDGE, 1)])
+    edges = window.doc.body(box.id).topo.count(EDGE)
+    t.parts.setValue(3)
+    t.apply()
+    assert window.doc.body(box.id).topo.count(EDGE) == edges + 2
+    t.what.setCurrentIndex(0)
+    t.how.setCurrentIndex(0)

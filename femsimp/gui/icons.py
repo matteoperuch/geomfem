@@ -54,6 +54,9 @@ SVG = {
     "circle": f'<circle cx="16" cy="16" r="11" {_B}/><circle cx="16" cy="16" r="1.800" fill="{_O}"/>',
     "arc": f'<path d="M5 24C5 12 14 6 27 7" {_B}/>',
     "spline": f'<path d="M4 24C9 2 17 32 28 8" {_B}/>',
+    "sketch_trim": f'<path d="M4 22H12M22 22h6M12 4v24M22 4v24" {_B}/><path d="M13.500 22h7" fill="none" stroke="#c8402f" stroke-width="3" stroke-dasharray="3 2"/>',
+    "sketch_fillet": f'<path d="M6 28V16" {_B}/><path d="M16 6h12" {_B}/><path d="M6 16A10 10 0 0 1 16 6" fill="none" stroke="{_O}" stroke-width="3.200"/><path d="M6 13V6h7" fill="none" stroke="#3f5566" stroke-width="1.300" stroke-dasharray="2 2"/>',
+    "sketch_offset": f'<path d="M4 28V14C4 8 8 4 14 4h14" {_B}/><path d="M12 28V17c0-3 2-5 5-5h11" fill="none" stroke="{_O}" stroke-width="2.600" stroke-linecap="round"/>',
     "sketch_edit": f'<path d="M5 25C7 10 15 6 26 7" {_B}/><circle cx="5" cy="25" r="2.800" fill="{_O}"/><circle cx="26" cy="7" r="2.800" fill="{_O}"/><path d="M15 14l10 9-4.500.5 2 4-2.200 1-2-4-3.300 2.500z" fill="#fff" {_L}/>',
     "sketch": f'<path d="M4 23l12-7 12 7-12 6z" fill="#dfe8ef" {_L}/><path d="M12 18L24 4l4 3-12 14-5 1z" fill="{_O}" {_L}/>',
     # --- strumenti

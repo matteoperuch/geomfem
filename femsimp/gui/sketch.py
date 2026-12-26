@@ -8,6 +8,8 @@ coordinate del piano (u, v), in millimetri:
     ("circle", centro, raggio)
     ("arc", inizio, fine, punto intermedio)
     ("spline", (p1, p2, ...))        chiusa se il primo e l'ultimo coincidono
+    ("spline", punti, parametri, (tangente iniziale, tangente finale))
+                                     pezzo di spline: i dati in più ne conservano la forma
 
 Le curve non hanno vincoli permanenti. Due curve sono collegate quando i loro
 estremi coincidono: spostando un estremo si spostano tutte e due.
@@ -25,6 +27,7 @@ from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.GC import GC_MakeArcOfCircle
 from OCP.GeomAPI import GeomAPI_Interpolate
+from OCP.TColStd import TColStd_HArray1OfReal
 from OCP.TColgp import TColgp_HArray1OfPnt
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.TopExp import TopExp
@@ -133,7 +136,7 @@ def reshape(curve, move) -> tuple:
     if kind == "circle":
         return kind, move(curve[1]), curve[2]
     if kind == "spline":
-        return kind, tuple(move(p) for p in curve[1])
+        return kind, tuple(move(p) for p in curve[1]), *curve[2:]
     a, b, m = (complex(*p) for p in curve[1:])
     p, q = move(curve[1]), move(curve[2])
     z = complex(*p) + (m - a) * (complex(*q) - complex(*p)) / (b - a)
@@ -199,12 +202,20 @@ class Sketch:
         if kind == "arc":
             return BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(w(curve[1]), w(curve[3]), w(curve[2])).Value()).Edge()
         pts = curve[1]
-        closed = same(pts[0], pts[-1])
+        closed = len(curve) == 2 and same(pts[0], pts[-1])
         pts = pts[:-1] if closed else pts
         array = TColgp_HArray1OfPnt(1, len(pts))
         for i, p in enumerate(pts, 1):
             array.SetValue(i, w(p))
-        op = GeomAPI_Interpolate(array, closed, 1e-7)
+        if len(curve) > 2:
+            params = TColStd_HArray1OfReal(1, len(pts))
+            for i, t in enumerate(curve[2], 1):
+                params.SetValue(i, t)
+            op = GeomAPI_Interpolate(array, params, False, 1e-7)
+            # False: le tangenti sono derivate vere, non solo direzioni da riscalare.
+            op.Load(*(gp_Vec(w((0, 0)), w(d)) for d in curve[3]), False)
+        else:
+            op = GeomAPI_Interpolate(array, closed, 1e-7)
         op.Perform()
         return BRepBuilderAPI_MakeEdge(op.Curve()).Edge()
 

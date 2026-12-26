@@ -9,24 +9,30 @@ from __future__ import annotations
 import math
 
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Defeaturing,
-                             BRepAlgoAPI_Fuse, BRepAlgoAPI_Splitter)
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
+                             BRepAlgoAPI_Fuse, BRepAlgoAPI_Section, BRepAlgoAPI_Splitter)
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRep import BRep_Builder
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Transform
 from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
-from OCP.GeomAbs import GeomAbs_Intersection
+from OCP.GCPnts import GCPnts_AbscissaPoint
+from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection, GeomAbs_Plane, GeomAbs_Sphere
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-from OCP.TopTools import TopTools_ListOfShape
-from OCP.TopoDS import TopoDS_Shape
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+from OCP.TopExp import TopExp
+from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from .. import beams, defeature, midsurface as ms, thinwalls
 from ..assembly import solids, touching_pairs
 from ..recognize import Feature, tangent_edges
-from ..topo import Adjacency
+from ..topo import Adjacency, count
 from . import query
 
 
@@ -46,14 +52,48 @@ def _finish(shape: TopoDS_Shape, what: str) -> TopoDS_Shape:
     return sol[0] if len(sol) == 1 else shape
 
 
-def _unify(shape: TopoDS_Shape) -> TopoDS_Shape:
+def _unify(shape: TopoDS_Shape, source: TopoDS_Shape | None = None) -> TopoDS_Shape:
     """Unisce le facce complanari, ma solo se il risultato resta valido.
+
+    Le divisioni di facce e lati già presenti in `source`, il corpo prima
+    dell'operazione, si conservano: le ha volute l'utente con Dividi.
 
     Accanto a raccordi tangenti ShapeUpgrade può produrre un solido non valido:
     in quel caso si tiene la geometria con gli spigoli in più, che è corretta.
     """
-    out = defeature.unify(shape)
+    u = ShapeUpgrade_UnifySameDomain(shape, True, True, False)
+    for s in _divisions(source) if source is not None else ():
+        u.KeepShape(s)
+    u.Build()
+    out = u.Shape()
     return out if BRepCheck_Analyzer(out).IsValid() else shape
+
+
+def _divisions(shape) -> list[TopoDS_Shape]:
+    """Spigoli che dividono una faccia e vertici che dividono un lato: quelli che unify farebbe sparire.
+
+    Il confronto è sulla posizione, perché unify ricrea anche vertici e spigoli
+    che restano. Il pezzo di un lato diviso sta ancora su un bordo: lì conta
+    solo il vertice. Tenendo il pezzo, una faccia tirata non si fonderebbe più
+    con quelle accanto.
+    """
+    clean, out = defeature.unify(shape), []
+    for kind in (TopAbs_EDGE, TopAbs_VERTEX):
+        old, new = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, kind, old)
+        TopExp.MapShapes_s(clean, kind, new)
+        gone = [s for s in map(old.FindKey, range(1, old.Size() + 1)) if not new.Contains(s)]
+        if gone and new.Size():
+            kept = _group([new.FindKey(i) for i in range(1, new.Size() + 1)])
+            out += [s for s in gone if BRepExtrema_DistShapeShape(
+                _middle(s) if kind == TopAbs_EDGE else s, kept).Value() > 1e-5]
+    return out
+
+
+def _middle(edge):
+    """Vertice a metà di uno spigolo."""
+    c = BRepAdaptor_Curve(TopoDS.Edge_s(edge))
+    return BRepBuilderAPI_MakeVertex(c.Value((c.FirstParameter() + c.LastParameter()) / 2)).Vertex()
 
 
 def _guard(what: str, fn):
@@ -134,7 +174,7 @@ def pull_face(shape, face, distance: float, mode: str = "auto") -> TopoDS_Shape:
     add = mode == "add" or (mode == "auto" and distance > 0)
     algo = BRepAlgoAPI_Fuse if add else BRepAlgoAPI_Cut
     # unify elimina gli spigoli lasciati tra l'estrusione e le facce laterali.
-    return _guard("Tira", lambda: _unify(algo(shape, p).Shape()))
+    return _guard("Tira", lambda: _unify(algo(shape, p).Shape(), shape))
 
 
 def region_targets(face, distance: float, mode: str, shapes: list) -> tuple[str, list[int]]:
@@ -253,7 +293,7 @@ def fill(shape, face_indices) -> TopoDS_Shape:
     out = defeature.remove_features(shape, [feat])
     if feat.status != "removed":
         raise OpError("Riempi: OCCT non riesce a richiudere il solido senza queste facce.")
-    return _guard("Riempi", lambda: _unify(out))
+    return _guard("Riempi", lambda: _unify(out, shape))
 
 
 def _tracked_defeature(shape, faces, max_change: float):
@@ -425,30 +465,171 @@ def combine(target, tools, op: str) -> TopoDS_Shape:
         out = target
         for t in tools:
             out = algo(out, t).Shape()
-        return _unify(out)
+        return _unify(out, target)
     return _guard("Combina", run)
 
 
-def split(shape, origin: gp_Pnt, normal: gp_Dir) -> list[TopoDS_Shape]:
-    """Divide un solido con un piano. Restituisce i pezzi (almeno due)."""
+def _reach(shape, origin: gp_Pnt | None = None) -> float:
+    """Mezza misura di una superficie di taglio che copra il corpo, ovunque stia l'origine."""
     b = query.bbox(shape)
-    # Il piano di taglio deve coprire tutto il solido, ovunque sia l'origine.
-    diag = math.dist(b[:3], b[3:])
-    far = max(math.dist((origin.X(), origin.Y(), origin.Z()), b[:3]),
-              math.dist((origin.X(), origin.Y(), origin.Z()), b[3:]))
-    size = 2 * (diag + far)
-    plane = BRepBuilderAPI_MakeFace(gp_Pln(origin, normal), -size, size, -size, size).Face()
-    args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    o = (origin.X(), origin.Y(), origin.Z()) if origin else b[:3]
+    return 2 * (math.dist(b[:3], b[3:]) + max(math.dist(o, b[:3]), math.dist(o, b[3:])))
+
+
+def cutting_plane(shape, origin: gp_Pnt, normal: gp_Dir):
+    """Piano di taglio abbastanza grande per il corpo."""
+    r = _reach(shape, origin)
+    return BRepBuilderAPI_MakeFace(gp_Pln(origin, normal), -r, r, -r, r).Face()
+
+
+def extended(face, shape):
+    """Prolunga una faccia fino ad attraversare tutto il corpo.
+
+    Vale per piani, cilindri, coni e sfere. Le altre superfici non hanno un
+    prolungamento univoco e restano come sono.
+    """
+    ad = BRepAdaptor_Surface(face)
+    kind = ad.GetType()
+    if kind == GeomAbs_Plane:
+        return cutting_plane(shape, query.center_normal(face)[0], ad.Plane().Axis().Direction())
+    if kind == GeomAbs_Cylinder:
+        c = ad.Cylinder()
+        r = _reach(shape, c.Location())
+        return BRepBuilderAPI_MakeFace(c, 0, 2 * math.pi, -r, r).Face()
+    if kind == GeomAbs_Cone:
+        c = ad.Cone()
+        r, slope = _reach(shape, c.Location()), math.sin(c.SemiAngle())
+        # Ci si ferma al vertice: oltre comincia l'altra falda.
+        apex = -c.RefRadius() / slope
+        lo, hi = (apex, r) if slope > 0 else (-r, apex)
+        return BRepBuilderAPI_MakeFace(c, 0, 2 * math.pi, lo, hi).Face()
+    if kind == GeomAbs_Sphere:
+        return BRepBuilderAPI_MakeFace(ad.Sphere()).Face()
+    return face
+
+
+def curtain(curves, normal: gp_Dir, shape) -> TopoDS_Shape:
+    """Pareti che si ottengono estrudendo le curve di uno schizzo dalle due parti del suo piano."""
+    v = gp_Vec(normal).Multiplied(_reach(shape, query.centroid(curves)))
+    m = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(curves, TopAbs_EDGE, m)
+    walls = [BRepPrimAPI_MakePrism(translate(m.FindKey(i), -v.X(), -v.Y(), -v.Z()), v.Multiplied(2)).Shape()
+             for i in range(1, m.Size() + 1)]
+    return _group(walls)
+
+
+def around(cutter, shape) -> TopoDS_Shape:
+    """Parte di una superficie di taglio vicina al corpo, per l'anteprima."""
+    b = query.bbox(shape)
+    m = 0.15 * math.dist(b[:3], b[3:])
+    zone = BRepPrimAPI_MakeBox(gp_Pnt(*(c - m for c in b[:3])), gp_Pnt(*(c + m for c in b[3:]))).Shape()
+    return BRepAlgoAPI_Common(cutter, zone).Shape()
+
+
+def _group(items) -> TopoDS_Shape:
+    """Compound con le shape date; una sola resta com'è."""
+    if len(items) == 1:
+        return items[0]
+    out, builder = TopoDS_Compound(), BRep_Builder()
+    builder.MakeCompound(out)
+    for s in items:
+        builder.Add(out, s)
+    return out
+
+
+def _cut_up(shape, tools) -> TopoDS_Shape:
+    """Divide `shape` lungo gli utensili, senza togliere materiale."""
+    args, cutters = TopTools_ListOfShape(), TopTools_ListOfShape()
     args.Append(shape)
-    tools.Append(plane)
+    for t in tools:
+        cutters.Append(t)
     sp = BRepAlgoAPI_Splitter()
     sp.SetArguments(args)
-    sp.SetTools(tools)
+    sp.SetTools(cutters)
     sp.Build()
-    parts = solids(sp.Shape()) if sp.IsDone() else []
+    if not sp.IsDone():
+        raise OpError("Dividi: operazione non riuscita con questo taglio.")
+    return sp.Shape()
+
+
+def split(shape, origin: gp_Pnt, normal: gp_Dir) -> list[TopoDS_Shape]:
+    """Divide un corpo con un piano. Restituisce i pezzi (almeno due)."""
+    return split_body(shape, cutting_plane(shape, origin, normal))
+
+
+def split_body(shape, tool) -> list[TopoDS_Shape]:
+    """Divide un corpo, solido o superficie, lungo una superficie. Restituisce i pezzi (almeno due)."""
+    out, solid = _cut_up(shape, [tool]), bool(solids(shape))
+    parts = solids(out) if solid else _patches(out, tool)
     if len(parts) < 2:
-        raise OpError("Dividi: il piano non attraversa il corpo.")
+        raise OpError("Dividi: il taglio non separa il corpo. La superficie deve attraversarlo tutto.")
+    size = query.volume if solid else query.area
+    if abs(sum(map(size, parts)) - size(shape)) > 1e-5 * size(shape) or not all(map(query.is_valid, parts)):
+        raise OpError("Dividi: il risultato non è valido con questo taglio.")
     return parts
+
+
+def _patches(shape, tool) -> list[TopoDS_Shape]:
+    """Gruppi di facce collegate, contando come separate quelle che si toccano solo lungo il taglio."""
+    adj = Adjacency(shape)
+    group = {i: {i} for i in range(1, adj.face_index.Size() + 1)}
+    for k in range(1, adj.edge_faces.Extent() + 1):
+        near = {adj.index(f) for f in adj.edge_faces.FindFromIndex(k)}
+        if len(near) < 2 or BRepExtrema_DistShapeShape(_middle(adj.edge_faces.FindKey(k)), tool).Value() < 1e-5:
+            continue
+        joined = set().union(*(group[i] for i in near))
+        for i in joined:
+            group[i] = joined
+    unique = {id(g): g for g in group.values()}.values()
+    return [_group([adj.face(i) for i in sorted(g)]) for g in unique]
+
+
+def split_faces(shape, indices, tool) -> TopoDS_Shape:
+    """Divide le facce indicate dove incontrano `tool`. Il volume non cambia e le altre facce restano intere."""
+    adj, lines = Adjacency(shape), []
+    for i in indices:
+        s = BRepAlgoAPI_Section(adj.face(i), tool)
+        m = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(s.Shape(), TopAbs_EDGE, m)
+        lines += [m.FindKey(k) for k in range(1, m.Size() + 1)]
+    if not lines:
+        raise OpError("Dividi: il taglio non attraversa le facce scelte.")
+    # Come utensili si usano solo le linee sulle facce: la superficie intera taglierebbe tutto il corpo.
+    out = _cut_up(shape, lines)
+    return _same_size(shape, out, count(out, TopAbs_FACE) - count(shape, TopAbs_FACE),
+                      "Dividi: la linea di taglio deve attraversare la faccia da bordo a bordo, o essere chiusa.")
+
+
+def edge_points(edge, mode: str, value: float, flip: bool = False) -> list[gp_Pnt]:
+    """Punti che dividono uno spigolo.
+
+    `mode`: "parts" = `value` parti uguali, "ratio" = percentuale della
+    lunghezza, "length" = distanza in mm. `flip` misura dall'altro estremo.
+    """
+    c, total = BRepAdaptor_Curve(edge), query.length(edge)
+    at = [total * k / int(value) for k in range(1, int(value))] if mode == "parts" else \
+        [total * value / 100 if mode == "ratio" else value]
+    if any(not 1e-4 < d < total - 1e-4 for d in at):
+        raise OpError("Dividi: il punto deve stare tra i due estremi del lato.")
+    return [c.Value(GCPnts_AbscissaPoint(c, total - d if flip else d, c.FirstParameter()).Parameter()) for d in at]
+
+
+def split_edges(shape, points) -> TopoDS_Shape:
+    """Aggiunge un vertice in ognuno dei punti dati, che devono stare su uno spigolo."""
+    out = _cut_up(shape, [BRepBuilderAPI_MakeVertex(p).Vertex() for p in points])
+    return _same_size(shape, out, count(out, TopAbs_EDGE) - count(shape, TopAbs_EDGE),
+                      "Dividi: il lato non è stato diviso.")
+
+
+def _same_size(old, new, added: int, message: str) -> TopoDS_Shape:
+    """Controlla che la divisione abbia aggiunto elementi senza alterare la forma."""
+    if added < 1:
+        raise OpError(message)
+    parts = solids(new)
+    if len(parts) != len(solids(old)) or not query.is_valid(new) \
+            or abs(query.area(new) - query.area(old)) > 1e-5 * query.area(old):
+        raise OpError("Dividi: il risultato non è valido con questo taglio.")
+    return parts[0] if len(parts) == 1 else new
 
 
 # ----------------------------------------------------- Svuota, Specchio, Serie

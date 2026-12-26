@@ -387,16 +387,16 @@ class OccView(QWidget):
             else self._overlay(self._hint, Graphic3d_ZLayerId_Topmost)
         self.redraw()
 
-    def set_preview(self, shapes=(), lines=(), label: str = "", at=None) -> None:
+    def set_preview(self, shapes=(), lines=(), label: str = "", at=None, rgb=(0.12, 0.44, 0.70)) -> None:
         """Mostra l'anteprima dello strumento; senza argomenti la toglie.
 
-        `shapes` è una lista di (shape, colore), `lines` di shape a filo,
-        `label` un testo nel punto `at` (gp_Pnt).
+        `shapes` è una lista di (shape, colore), `lines` di shape a filo
+        di colore `rgb`, `label` un testo nel punto `at` (gp_Pnt).
         """
         for a in self._preview:
             self.ctx.Remove(a, False)
         self._preview = [self._solid_overlay(s, c, 0.45) for s, c in shapes]
-        self._preview += [self._line_overlay(s, (0.12, 0.44, 0.70), 2.5) for s in lines]
+        self._preview += [self._line_overlay(s, rgb, 2.5) for s in lines]
         if label and at is not None:
             t = self._label(16, (0.10, 0.16, 0.22))
             t.SetDisplayType(Aspect_TODT_SUBTITLE)      # testo su fondo chiaro, leggibile ovunque
