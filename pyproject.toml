@@ -8,20 +8,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "femsimp"
 # Tenere allineata a femsimp/__init__.py (__version__) e ai documenti.
-version = "0.3.0"
+version = "0.3.1"
 description = "Semplificazione di geometrie CAD per l'analisi FEM, basata su Open CASCADE"
 requires-python = ">=3.10"
 dependencies = [
     # Binding Python di OCCT. Vincolato a <8: OCCT 8 rinomina i metodi
     # statici e toglie i tipi TopTools_* usati dal codice.
     "cadquery-ocp>=7.8,<8",
-    # Mesher; su Linux richiede le librerie di sistema libglu1-mesa & co.
-    "gmsh>=4.11",
 ]
 
 [project.optional-dependencies]
-# Strumenti solo per lo sviluppo.
-dev = ["pytest>=8"]
+# Mesh di confronto da riga di comando (opzioni --mesh e --mesh-out). Facoltativa
+# perché Gmsh è GPL: il pacchetto base e l'interfaccia non devono installarlo.
+# Su Linux richiede le librerie di sistema libglu1-mesa & co.
+mesh = ["gmsh>=4.11"]
+# Strumenti solo per lo sviluppo; Gmsh serve al test della mesh.
+dev = ["pytest>=8", "gmsh>=4.11"]
 # Interfaccia grafica (comando femsimp-gui). Essentials basta: non serve il
 # pacchetto PySide6 completo, molto più grande.
 gui = ["PySide6-Essentials>=6.7,<7"]

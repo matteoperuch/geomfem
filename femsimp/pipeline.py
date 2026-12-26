@@ -9,7 +9,7 @@ Ordine dei passi in `run`:
     5. unisci facce    defeature.unify                (se Config.unify)
        imprint         assembly.imprint               (se Config.imprint)
     6. salva           cadio.save
-    7. mesh            mesh.tet_mesh, prima e dopo    (se Config.mesh_size > 0)
+    7. mesh            mesh.tet_mesh, prima e dopo    (se Config.mesh_size > 0; richiede Gmsh)
 
 Ogni passo aggiunge i suoi dati al dizionario `report`, che alla fine viene
 restituito e, se richiesto, salvato in JSON.
@@ -50,8 +50,14 @@ def run(cfg: Config, log=print) -> dict:
     `log` riceve i messaggi di avanzamento (print per la CLI, una funzione
     vuota per i test o per l'uso silenzioso). Le eccezioni di lettura
     (cadio.CadIOError) non vengono intercettate qui: le gestisce il chiamante.
+    Lo stesso vale per mesh.MeshError, sollevata prima di iniziare se la mesh è
+    richiesta e Gmsh non è installato.
     """
     t0 = time.perf_counter()
+    # Controllo anticipato: la mesh è l'ultimo passo, e scoprire solo alla fine
+    # che Gmsh manca farebbe perdere il tempo della semplificazione e il report.
+    if cfg.mesh_size > 0 and not cfg.dry_run:
+        _mesh.load_gmsh()
     report: dict = {"config": asdict(cfg), "warnings": []}
 
     # --- 1. Caricamento -------------------------------------------------
