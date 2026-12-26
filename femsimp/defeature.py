@@ -39,6 +39,11 @@ def _remove(shape: TopoDS_Shape, faces) -> TopoDS_Shape | None:
     out = algo.Shape()
     if out.IsNull() or not BRepCheck_Analyzer(out).IsValid():
         return None
+    # Se non sa estendere le facce vicine OCCT può terminare "con successo"
+    # restituendo il solido invariato: le facce vanno cercate nel risultato.
+    adj = Adjacency(out)
+    if any(adj.index(f) for f in faces):
+        return None
     return out
 
 

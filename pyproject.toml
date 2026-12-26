@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "femsimp"
 # Tenere allineata a femsimp/__init__.py (__version__) e ai documenti.
-version = "0.2.0"
+version = "0.3.0"
 description = "Semplificazione di geometrie CAD per l'analisi FEM, basata su Open CASCADE"
 requires-python = ">=3.10"
 dependencies = [
@@ -22,10 +22,17 @@ dependencies = [
 [project.optional-dependencies]
 # Strumenti solo per lo sviluppo.
 dev = ["pytest>=8"]
+# Interfaccia grafica (comando femsimp-gui). Essentials basta: non serve il
+# pacchetto PySide6 completo, molto più grande.
+gui = ["PySide6-Essentials>=6.7,<7"]
 
 [project.scripts]
 # Crea il comando `femsimp` che chiama femsimp.cli.main.
 femsimp = "femsimp.cli:main"
 
+[project.gui-scripts]
+# Come sopra, ma su Windows si avvia senza aprire una finestra del terminale.
+femsimp-gui = "femsimp.gui.app:main"
+
 [tool.setuptools]
-packages = ["femsimp"]
+packages = ["femsimp", "femsimp.gui"]
