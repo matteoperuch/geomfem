@@ -12,7 +12,7 @@ Il pacchetto è organizzato come una pipeline di moduli indipendenti:
     beams      estrazione di travi: asse, profilo, nodi
     profiles   nome e costante di torsione delle sezioni
     thinwalls  scomposizione di profili e travi saldate in elementi sottili
-    mesh       mesh tetraedrica di confronto con Gmsh
+    mesh       mesh tetraedrica di confronto con Gmsh (facoltativo)
     pipeline   orchestrazione dei passi e costruzione del report
     cli        interfaccia a riga di comando (comando `femsimp`)
     gui        interfaccia grafica CAD (comando `femsimp-gui`), senza mesh
@@ -24,4 +24,4 @@ Uso tipico da Python:
 """
 
 # Versione del pacchetto: tenerla allineata a `pyproject.toml` e ai documenti.
-__version__ = "0.3.0"
+__version__ = "0.3.1"

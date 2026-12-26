@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-dv", type=float, default=2.0, metavar="PCT",
                    help="avvisa se il volume cambia più di PCT%% (default 2)")
     p.add_argument("--mesh", type=float, default=0.0, metavar="H",
-                   help="genera una mesh di confronto con dimensione massima H")
+                   help="genera una mesh di confronto con dimensione massima H (richiede Gmsh)")
     p.add_argument("--mesh-out", help="salva la mesh (.msh, .inp, .bdf, .unv, .vtk)")
     p.add_argument("--report", help="salva il report completo in JSON")
     p.add_argument("--dry-run", action="store_true",

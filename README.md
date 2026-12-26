@@ -1,6 +1,6 @@
 # FEM Simplifier
 
-Semplifica geometrie CAD per l'analisi agli elementi finiti: ripara il modello, rimuove fori e raccordi sotto soglia, unisce le facce complanari, collega i corpi di un assieme e confronta la mesh prima e dopo. Basato su Open CASCADE (OCCT) e Gmsh.
+Semplifica geometrie CAD per l'analisi agli elementi finiti: ripara il modello, rimuove fori e raccordi sotto soglia, unisce le facce complanari, collega i corpi di un assieme e confronta la mesh prima e dopo. Basato su Open CASCADE (OCCT); la mesh di confronto usa Gmsh, facoltativo.
 
 ```bash
 pip install -e .[dev]
@@ -9,6 +9,8 @@ femsimp examples/bracket.step -o out/bracket_s.step --hole 8 --fillet 3 --mesh 5
 femsimp assieme.step -o assieme_s.brep --hole 10 --imprint --mesh 5 --mesh-out assieme_s.inp   # assiemi
 pytest
 ```
+
+Gmsh serve solo per `--mesh` e `--mesh-out` e non viene installato con il pacchetto base né con l'interfaccia grafica. Per aggiungerlo: `python -m pip install -e ".[mesh]"` (`[dev]` lo comprende già, per i test).
 
 ## Interfaccia grafica
 

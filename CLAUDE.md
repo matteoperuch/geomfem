@@ -1,6 +1,6 @@
 # Regole del progetto FEM Simplifier
 
-Preprocessore di geometria per FEM basato su Open CASCADE (binding `cadquery-ocp` 7.x) e Gmsh. Lingua del progetto: italiano (commenti, messaggi, documentazione).
+Preprocessore di geometria per FEM basato su Open CASCADE (binding `cadquery-ocp` 7.x); Gmsh è facoltativo e serve solo alla mesh da riga di comando. Lingua del progetto: italiano (commenti, messaggi, documentazione).
 
 ## Regole obbligatorie
 
@@ -18,6 +18,7 @@ Preprocessore di geometria per FEM basato su Open CASCADE (binding `cadquery-ocp
 - Non passare a `cadquery-ocp` 8: cambia l'API (vedi `pyproject.toml`).
 - Lo STEP non conserva le facce condivise dell'imprint: usare `.brep` o generare subito la mesh.
 - Gli indici delle facce sono 1-based, come nelle mappe OCCT.
+- Gmsh (GPL) sta solo negli extra `mesh` e `dev`: si importa dentro `mesh.load_gmsh`, mai in testa a un modulo.
 - `femsimp/gui` non importa mai `mesh` né `pipeline`: l'interfaccia deve funzionare senza Gmsh.
 - Nell'interfaccia ogni modifica al documento passa da `MainWindow.modify`, che gestisce annulla, errori e aggiornamento dei pannelli.
 - Le shape sono immutabili: un'operazione assegna una shape nuova a `Body.shape`, non modifica quella esistente.

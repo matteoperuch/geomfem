@@ -4,19 +4,43 @@ Serve a misurare l'effetto della semplificazione (numero di elementi, qualità)
 e, con `out`, a esportare la mesh per il solutore. Gmsh usa lo stesso kernel
 OCCT, quindi la geometria viene passata tramite un file BREP temporaneo, che
 conserva anche le facce condivise create dall'imprint.
+
+Gmsh è facoltativo (`pip install -e ".[mesh]"`): si importa solo quando serve
+una mesh, così il resto del programma funziona anche senza.
 """
 from __future__ import annotations
 
 import tempfile
 from pathlib import Path
 
-import gmsh
-
 from .cadio import save
 
 # Soglia di qualità sotto cui un elemento è considerato scadente.
 # minSICN vale 1 per un tetraedro regolare e tende a 0 per uno schiacciato.
 BAD_QUALITY = 0.1
+
+
+class MeshError(Exception):
+    """La mesh non si può creare; il messaggio è pensato per l'utente."""
+
+
+def load_gmsh():
+    """Importa Gmsh e restituisce il modulo.
+
+    Solleva MeshError, con il comando per installarlo, se Gmsh non c'è. Gli
+    altri errori di importazione (ad esempio una libreria di sistema mancante
+    su Linux) passano invariati: installare di nuovo Gmsh non li risolverebbe.
+    """
+    try:
+        import gmsh
+    except ModuleNotFoundError as e:
+        if e.name != "gmsh":
+            raise
+        raise MeshError(
+            "per creare la mesh serve Gmsh, che non è installato. Per aggiungerlo, dalla "
+            'cartella del progetto: python -m pip install -e ".[mesh]". '
+            "Senza --mesh la semplificazione funziona anche senza Gmsh.") from e
+    return gmsh
 
 
 def tet_mesh(shape, size: float, out: str | Path | None = None,
@@ -36,7 +60,10 @@ def tet_mesh(shape, size: float, out: str | Path | None = None,
         nodes, elements  numero di nodi e di elementi 3D
         min_quality      qualità minima (minSICN) tra gli elementi
         bad_elements     elementi con qualità sotto BAD_QUALITY
+
+    Solleva MeshError se Gmsh non è installato.
     """
+    gmsh = load_gmsh()
     with tempfile.TemporaryDirectory() as tmp:
         brep = save(shape, Path(tmp) / "part.brep")
         gmsh.initialize()

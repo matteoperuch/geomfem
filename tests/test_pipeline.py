@@ -8,6 +8,7 @@ Esecuzione:
     pytest            (dalla radice del progetto)
 """
 import math
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from OCP.gp import gp_Pnt
 
 from femsimp import cadio, cli
 from femsimp.pipeline import Config, run
+from femsimp.topo import stats
 from make_sample import make_bracket
 
 # Volumi di riferimento della piastra di esempio.
@@ -158,3 +160,30 @@ def test_assembly_imprint_conformal_mesh(tmp_path):
     assert r["mesh_before"]["shared_surfaces"] == 0
     assert r["after"]["volume"] == pytest.approx(40 * 40 * 10 + 20 * 20 * 30, rel=1e-6)
     assert not r["warnings"]
+
+
+# ------------------------------------------------------------ senza Gmsh
+
+
+def test_simplify_without_gmsh(tmp_path, monkeypatch):
+    """Senza Gmsh la riga di comando semplifica lo stesso, con il volume atteso."""
+    monkeypatch.setitem(sys.modules, "gmsh", None)      # `import gmsh` fallisce
+    src, out = _two_boxes(tmp_path / "a.step"), tmp_path / "b.step"
+    assert cli.main([str(src), "-o", str(out), "-q"]) == 0
+    volume = stats(cadio.load(out)).volume
+    assert volume == pytest.approx(40 * 40 * 10 + 20 * 20 * 30, rel=1e-6)
+
+
+def test_import_does_not_load_gmsh():
+    """Importare la riga di comando non carica Gmsh, anche quando è installato."""
+    code = "import sys; import femsimp.cli; sys.exit('gmsh' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], cwd=ROOT).returncode == 0
+
+
+def test_mesh_without_gmsh_explains(tmp_path, monkeypatch, capsys):
+    """Con --mesh ma senza Gmsh: errore subito, con il comando da usare e nessun file scritto."""
+    monkeypatch.setitem(sys.modules, "gmsh", None)
+    src, out = _two_boxes(tmp_path / "a.step"), tmp_path / "b.step"
+    assert cli.main([str(src), "-o", str(out), "--mesh", "5", "-q"]) == 2
+    assert 'pip install -e ".[mesh]"' in capsys.readouterr().err
+    assert not out.exists()
