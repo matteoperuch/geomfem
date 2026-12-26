@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QColorDialog, QComboBox, QGrid
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import power, query
-from .document import BODY, FACE, Body, Component, NamedView, Ref
+from .document import BODY, EDGE, FACE, VERTEX, Body, Component, NamedView, Ref
 from .icons import icon
 from .tools import Number
 from .viewer import STANDARD_VIEWS
@@ -304,7 +304,10 @@ class SelectionPanel(QWidget):
 # ======================================================================
 
 class GroupsPanel(QWidget):
-    """Selezioni con nome."""
+    """Selezioni con nome, le stesse che FemSuite usa per vincoli, carichi e contatti."""
+
+    KINDS = {FACE: ("faccia", "facce"), EDGE: ("spigolo", "spigoli"), VERTEX: ("vertice", "vertici"),
+             BODY: ("corpo", "corpi")}
 
     def __init__(self, win):
         super().__init__()
@@ -316,28 +319,45 @@ class GroupsPanel(QWidget):
         add.clicked.connect(lambda: win.create_group())
         row.addWidget(add)
         row.addStretch(1)
+        row.addWidget(small_button("refresh", "Cambia il gruppo: clic sul gruppo, Ctrl + clic nella vista per "
+                                   "aggiungere o togliere elementi, poi questo pulsante", self.edit))
         row.addWidget(small_button("delete", "Elimina il gruppo", self._delete))
         lay.addLayout(row)
         self.list = QListWidget(toolTip="Clic: riseleziona gli elementi. Doppio clic: rinomina.")
         self.list.itemClicked.connect(self._select)
         self.list.itemDoubleClicked.connect(self._rename)
-        lay.addWidget(self.list)
+        lay.addWidget(self.list, 1)
+        self.note = QLabel("Salvando il progetto (.femcad) i gruppi arrivano in FemSuite, dove si usano per "
+                           "vincoli, carichi e contatti.", wordWrap=True, objectName="hint")
+        lay.addWidget(self.note)
 
     def refresh(self) -> None:
         """Riscrive l'elenco; segnala gli elementi persi dopo una modifica."""
         row = self.list.currentRow()
         self.list.clear()
         for g in self.win.doc.groups:
-            n = len(self.win.doc.group_refs(g))
-            lost = len(g.items) - n
-            self.list.addItem(QListWidgetItem(
-                icon("group"), f"{g.name}  ({n})" + (f"  ⚠ {lost} non più presenti" if lost else "")))
+            refs = self.win.doc.group_refs(g)
+            lost = len(g.items) - len(refs)
+            count = {k: n for k in self.KINDS if (n := sum(r.kind == k for r in refs))}
+            text = ", ".join(f"{n} {self.KINDS[k][n != 1]}" for k, n in count.items()) or "vuoto"
+            item = QListWidgetItem(icon(KIND_ICON[next(iter(count))] if len(count) == 1 else "group"),
+                                   f"{g.name}  ({text})" + (f"  ⚠ {lost} non più presenti" if lost else ""))
+            if len(count) > 1:
+                item.setToolTip("Contiene elementi di tipo diverso: in FemSuite diventa un gruppo per ogni tipo.")
+            self.list.addItem(item)
         self.list.setCurrentRow(min(row, self.list.count() - 1))
 
     def _current(self):
         """Gruppo della riga corrente, None se l'elenco è vuoto."""
         i = self.list.currentRow()
         return self.win.doc.groups[i] if 0 <= i < len(self.win.doc.groups) else None
+
+    def edit(self) -> None:
+        """Il gruppo scelto prende gli elementi della selezione corrente al posto dei suoi."""
+        g, refs = self._current(), list(self.win.selection.refs)
+        if g is None or not refs:
+            return self.win.status("Scegli un gruppo nell'elenco e seleziona gli elementi nella vista.")
+        self.win.modify("Modifica gruppo", lambda: self.win.doc.edit_group(g, refs), keep=True)
 
     def _select(self):
         """Riseleziona il contenuto del gruppo."""
@@ -348,8 +368,8 @@ class GroupsPanel(QWidget):
         g = self._current()
         name, ok = QInputDialog.getText(self, "Rinomina gruppo", "Nome:", text=g.name)
         if ok and name.strip():
-            i = self.win.doc.groups.index(g)
-            self.win.modify("Rinomina gruppo", lambda: setattr(self.win.doc.groups[i], "name", name.strip()))
+            self.win.modify("Rinomina gruppo",
+                            lambda: setattr(g, "name", self.win.doc.group_name(name.strip(), g)), keep=True)
 
     def _delete(self):
         """Elimina il gruppo, non la geometria."""

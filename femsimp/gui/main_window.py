@@ -118,7 +118,7 @@ class MainWindow(QMainWindow):
           "Corpi: li elimina. Facce: le rimuove richiudendo il solido")
         A("component", "Componente", "component", lambda: self.new_component(self.doc.active_component().id),
           None, "Nuovo componente nell'albero")
-        A("group", "Crea gruppo", "group", self.create_group, "Ctrl+G", "Dà un nome alla selezione corrente")
+        A("group", "Crea gruppo", "group", self.create_group, "Ctrl+G", "Dà un nome alla selezione corrente, per ritrovarla qui e usarla in FemSuite")
 
         # Viste
         A("home", "Home", "home", lambda: V.set_standard("Isometrica"), "H", "Vista isometrica di tutto il modello")
@@ -430,6 +430,7 @@ class MainWindow(QMainWindow):
         self.doc.checkpoint(label)
         try:
             fn()
+            self.doc.follow_groups()
         except ops.OpError as e:
             self.doc.discard_checkpoint()
             self.status(str(e))
@@ -508,6 +509,7 @@ class MainWindow(QMainWindow):
         if ok and name.strip():
             self.modify("Crea gruppo", lambda: self.doc.make_group(name.strip(), refs), keep=True)
             self.docks["Gruppi"].raise_()
+            self.groups.list.setCurrentRow(len(self.doc.groups) - 1)
 
     def copy(self) -> None:
         """Copia i corpi selezionati negli appunti dell'applicazione."""

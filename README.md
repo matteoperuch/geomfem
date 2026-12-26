@@ -23,7 +23,7 @@ python -m femsimp.gui examples/assieme.step
 | --- | --- |
 | Struttura | albero di componenti e corpi: visibilità, F2 rinomina, trascinamento, componente attivo |
 | Selezione | Power Selection: fori e raccordi uguali, stesso raggio, area, facce coassiali, complanari, parallele, catene tangenti, ricerche con soglia |
-| Gruppi e Viste | selezioni con nome; viste standard, viste salvate, precedente e successiva |
+| Gruppi e Viste | selezioni con nome che seguono le modifiche alla geometria e si importano in FemSuite per vincoli, carichi e contatti; viste standard, viste salvate, precedente e successiva |
 | Opzioni | parametri dello strumento attivo, ripetuti come icone accanto alla vista |
 | Proprietà | nome, colore, opacità, materiale, volume, massa, ingombro, dati di facce e spigoli |
 | Schizzo | piano globale o faccia piana; linee, rettangoli, cerchi, archi e spline con quote e agganci; Offset, Taglia e Raccorda; Tira trasforma un profilo chiuso in un solido, un'aggiunta o un taglio |
@@ -52,6 +52,7 @@ I test della finestra richiedono uno schermo; su Linux senza schermo: `xvfb-run 
 | `tests/test_midsurface.py` | test delle superfici medie, con le aree attese |
 | `tests/test_sketch.py` | test dello schizzo: regioni, quote, offset, taglio, raccordo, estrusione e salvataggio |
 | `tests/test_split.py` | test di Dividi su corpi, facce e lati |
+| `tests/test_groups.py` | test dei gruppi: seguono la geometria e si salvano per FemSuite |
 | `tests/test_beams.py` | test dell'estrazione delle travi, contro formule e tabelle |
 | `tests/test_thinwalls.py` | test della scomposizione, con i volumi attesi |
 | `tests/test_gui_core.py` | test del modello dati e delle operazioni dell'interfaccia |

@@ -288,7 +288,7 @@ def _save_project(doc: Document, path: Path) -> None:
                 "sketch": n.sketch.to_json() if n.sketch else None}
 
     data = {"format": FORMAT, "tree": node(doc.root),
-            "groups": [{"name": g.name, "refs": [list(r) for r in doc.group_refs(g)]}
+            "groups": [{"id": g.id, "name": g.name, "refs": [list(r) for r in doc.group_refs(g)]}
                        for g in doc.groups],
             "views": [{"name": v.name, "camera": v.camera} for v in doc.views]}
     data["sections"] = [{"name": s.name, "torsion": s.torsion} for s in sections]
@@ -349,7 +349,8 @@ def _load_project(path: Path) -> Document:
         raise cadio.CadIOError(f"Progetto non leggibile: {path}") from e
     doc.active = doc.root.id
     for g in data["groups"]:
-        doc.make_group(g["name"], [Ref(ids[b], k, i) for b, k, i in g["refs"]])
+        # I progetti più vecchi non hanno l'id: vale il nome, come in FemSuite che li ha già letti.
+        doc.make_group(g["name"], [Ref(ids[b], k, i) for b, k, i in g["refs"]], g.get("id") or g["name"])
     doc.views = [NamedView(v["name"], v["camera"]) for v in data["views"]]
     return doc
 

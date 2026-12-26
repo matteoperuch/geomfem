@@ -418,3 +418,26 @@ def test_split_tool(window, box):
     assert window.doc.body(box.id).topo.count(EDGE) == edges + 2
     t.what.setCurrentIndex(0)
     t.how.setCurrentIndex(0)
+
+
+def test_groups_panel(window, box, monkeypatch):
+    """Crea un gruppo, tira la sua faccia: il gruppo la segue. Il contenuto si cambia dal pannello."""
+    from PySide6.QtWidgets import QInputDialog
+    w, b = window, box
+    top = next(i for i in range(1, 7) if query.bbox(b.topo.sub(FACE, i))[2] > 19.9)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Carico", True))
+    w.selection.set([Ref(b.id, FACE, top)])
+    w.create_group()
+    row = lambda: w.groups.list.item(0).text()
+    assert row() == "Carico  (1 faccia)" and w.groups.list.currentRow() == 0
+    w.modify("Tira", lambda: setattr(b, "shape", ops.pull_face(b.shape, b.topo.sub(FACE, top), 5)))
+    assert row() == "Carico  (1 faccia)"
+    w.groups._select()
+    (ref,) = w.selection.refs
+    assert query.bbox(w.doc.shape_of(ref))[2] == pytest.approx(25, abs=1e-3)
+    w.selection.add([Ref(b.id, BODY)])
+    w.groups.edit()
+    assert row() == "Carico  (1 faccia, 1 corpo)" and "ogni tipo" in w.groups.list.item(0).toolTip()
+    w.doc.undo()
+    w.refresh()
+    assert row() == "Carico  (1 faccia)"

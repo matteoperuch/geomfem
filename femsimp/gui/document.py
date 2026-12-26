@@ -9,6 +9,7 @@ copia dell'albero senza duplicare la geometria.
 from __future__ import annotations
 
 import itertools
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Iterator, NamedTuple
 
@@ -157,10 +158,15 @@ class Group:
     """Selezione con nome. Conserva le shape, non gli indici.
 
     Così, dopo una modifica, gli elementi rimasti intatti si ritrovano per
-    identità topologica anche se la numerazione del corpo è cambiata.
+    identità topologica anche se la numerazione del corpo è cambiata; quelli
+    modificati li ritrova `Document.follow_groups`.
+
+    FemSuite importa i gruppi dal progetto .femcad e li riconosce da `id`: per
+    questo l'id si salva e non cambia mai, neanche se il gruppo cambia nome.
     """
     name: str
     items: list = field(default_factory=list)   # (id corpo, tipo, shape o None)
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
 
 @dataclass
@@ -277,12 +283,39 @@ class Document:
         return True
 
     # ------------------------------------------------------------- gruppi
-    def make_group(self, name: str, refs) -> Group:
-        """Crea un gruppo dalla selezione e lo aggiunge al documento."""
-        g = Group(name, [(r.body, r.kind, None if r.kind == BODY else self.shape_of(r))
-                         for r in refs])
+    def make_group(self, name: str, refs, gid: str | None = None) -> Group:
+        """Crea un gruppo dalla selezione e lo aggiunge al documento. gid: id letto da un file."""
+        g = Group(self.group_name(name), self._items(refs), **({"id": gid} if gid else {}))
         self.groups.append(g)
         return g
+
+    def _items(self, refs) -> list:
+        """Elementi di un gruppo dai riferimenti, senza ripetizioni."""
+        return [(r.body, r.kind, None if r.kind == BODY else self.shape_of(r)) for r in dict.fromkeys(refs)]
+
+    def group_name(self, name: str, group: Group | None = None) -> str:
+        """Il nome, con un numero in fondo se lo ha già un altro gruppo: in FemSuite si scelgono per nome."""
+        used = {g.name for g in self.groups if g is not group}
+        return next(n for n in itertools.chain([name], (f"{name} ({i})" for i in itertools.count(2)))
+                    if n not in used)
+
+    def edit_group(self, group: Group, refs) -> None:
+        """Sostituisce il contenuto di un gruppo; escono anche gli elementi che non esistono più."""
+        group.items = self._items(refs)
+
+    def follow_groups(self) -> None:
+        """Dopo una modifica cerca nella geometria nuova gli elementi dei gruppi (vedi follow.py).
+
+        Confronta con lo stato salvato dall'ultimo `checkpoint`.
+        """
+        from .follow import follow      # follow.py usa questo modulo
+
+        if not self.groups or not self._undo:
+            return
+        before = {n.id: n.topo for n in self._undo[-1][1].walk() if isinstance(n, Body)}
+        after = {b.id: b.topo for b in self.bodies()}
+        for g in self.groups:
+            g.items = follow(g.items, before, after)
 
     def group_refs(self, group: Group) -> list[Ref]:
         """Riferimenti ancora validi del gruppo; gli elementi spariti si saltano."""
@@ -303,7 +336,7 @@ class Document:
     def _state(self, label: str) -> tuple:
         """Fotografia dello stato; le shape sono condivise, quindi costa poco."""
         return (label, self.root.clone(),
-                [Group(g.name, list(g.items)) for g in self.groups], self.active)
+                [replace(g, items=list(g.items)) for g in self.groups], self.active)
 
     def checkpoint(self, label: str) -> None:
         """Salva lo stato corrente. Va chiamato prima di ogni modifica."""
